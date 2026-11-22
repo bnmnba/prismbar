@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# 临时/中间产物（AGENTS.md §二.18）
+*.tmp.*
+/tmp/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
