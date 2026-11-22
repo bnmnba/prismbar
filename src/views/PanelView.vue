@@ -10,6 +10,19 @@ import type {
   SettingItem as ModuleSettingItem,
 } from '../modules/host/demoModules'
 import type { ConfigValues } from '../services/timerService'
+import {
+  PHASE_LABEL,
+  TIMER_STATE_CHANGED,
+  TIMER_TICK,
+  formatDuration,
+  formatMoment,
+  getTimerState,
+  pauseTimer,
+  resumeTimer,
+  startTimer,
+  stopTimer,
+} from '../services/timerService'
+import type { TimerState } from '../services/timerService'
 import { closePanel, takePanelRequest } from '../services/panelService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
@@ -38,6 +51,8 @@ const metrics = ref<UiMetrics>({ scale: 1, tickWidth: 2, guardWidth: 2, guardWid
 const autostart = ref<AutostartState>({ enabled: false, available: false })
 const version = ref('—')
 const busy = ref(false)
+/** 计时状态：Rust 是唯一权威，这里只做最后一次快照（ADR-004 §7）。 */
+const timer = ref<TimerState | null>(null)
 
 const unlisteners: UnlistenFn[] = []
 
@@ -55,6 +70,50 @@ const tooThin = computed(() => metrics.value.scale < 0.8)
 const tenVpxPhysical = computed(() =>
   Math.round(10 * metrics.value.scale * (window.devicePixelRatio || 1)),
 )
+
+/** 阶段：专注 / 短休 / 长休；未开始与暂停各带一个后缀，避免看起来像在跑。 */
+const phaseText = computed(() => {
+  const state = timer.value
+  if (state === null) return '—'
+  const label = PHASE_LABEL[state.phase]
+  if (state.status === 'idle') return `${label} · 未开始`
+  if (state.status === 'paused') return `${label} · 已暂停`
+  return label
+})
+
+const elapsedText = computed(() =>
+  timer.value === null ? '—' : formatDuration(timer.value.elapsedSeconds),
+)
+const fillPercentText = computed(() =>
+  timer.value === null ? '—' : `${(timer.value.fill * 100).toFixed(2)}%`,
+)
+const startedText = computed(() =>
+  timer.value === null ? '—' : formatMoment(timer.value.startedAt),
+)
+const todayText = computed(() => (timer.value === null ? '—' : `${timer.value.todayRounds} 个`))
+
+/**
+ * 计时操作。结果直接回填：Rust 返回的就是权威快照，前端不自己推算下一秒
+ * （ADR-004 §7）。
+ */
+async function timerAction(action: 'start' | 'pause' | 'resume' | 'stop') {
+  if (busy.value) return
+  busy.value = true
+
+  try {
+    const run = {
+      start: startTimer,
+      pause: pauseTimer,
+      resume: resumeTimer,
+      stop: stopTimer,
+    }[action]
+    timer.value = await run()
+  } catch (error) {
+    console.error(`[prismbar] 计时操作失败（${action}）`, error)
+  } finally {
+    busy.value = false
+  }
+}
 
 /**
  * 设置页的一行。把声明式 `SettingItem` 摊平成可渲染的形状，
@@ -368,6 +427,22 @@ onMounted(async () => {
     console.error('[prismbar] 读取版本号失败', error)
   }
 
+  // 事件只是通知：先主动取一次，之后靠 tick / state-changed 刷新（ADR-006 §4）
+  try {
+    timer.value = await getTimerState()
+  } catch (error) {
+    console.error('[prismbar] 读取计时状态失败', error)
+  }
+
+  unlisteners.push(
+    await listen<TimerState>(TIMER_STATE_CHANGED, (event) => {
+      timer.value = event.payload
+    }),
+    await listen<TimerState>(TIMER_TICK, (event) => {
+      timer.value = event.payload
+    }),
+  )
+
   // 首次创建面板时，那次点击的广播早于本窗口加载完成，所以还要主动取一次待办
   try {
     const requested = await takePanelRequest()
@@ -623,19 +698,49 @@ function onKeydown(event: KeyboardEvent) {
         <template v-if="currentModule.runPage">
           <dl class="facts">
             <div class="fact">
-              <dt>柱宽</dt>
-              <dd>{{ currentModule.bar.width }} vpx</dd>
+              <dt>阶段</dt>
+              <dd>{{ phaseText }}</dd>
+            </div>
+            <div class="fact">
+              <dt>自</dt>
+              <dd>{{ startedText }}</dd>
             </div>
             <div class="fact">
               <dt>已过</dt>
-              <dd>{{ Math.round(currentModule.spec.fill.value * 100) }}%</dd>
+              <dd>{{ elapsedText }}（{{ fillPercentText }}）</dd>
             </div>
             <div class="fact">
-              <dt>阶段</dt>
-              <dd>{{ currentModule.spec.phase }}</dd>
+              <dt>今日</dt>
+              <dd>{{ todayText }}番茄钟</dd>
             </div>
           </dl>
-          <p v-if="currentModule.runPage.note" class="note">{{ currentModule.runPage.note }}</p>
+
+          <div class="actions">
+            <button
+              v-if="timer === null || timer.status === 'idle'"
+              type="button"
+              :disabled="busy || timer === null"
+              @click="timerAction('start')"
+            >
+              开始
+            </button>
+            <template v-else>
+              <button
+                v-if="timer.status === 'running'"
+                type="button"
+                :disabled="busy"
+                @click="timerAction('pause')"
+              >
+                暂停
+              </button>
+              <button v-else type="button" :disabled="busy" @click="timerAction('resume')">
+                继续
+              </button>
+              <button class="ghost" type="button" :disabled="busy" @click="timerAction('stop')">
+                结束
+              </button>
+            </template>
+          </div>
         </template>
         <p v-else class="empty">暂无该页面</p>
       </template>
@@ -783,26 +888,64 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--panel-fg-dim);
 }
 
+/* 运行页的事实列表：一行一项。字段名固定窄列、值左对齐——
+   "自 2026年11月22日 19:40:12" 这种长值在 300 vpx 里必须能一眼读完 */
 .facts {
   display: flex;
-  gap: calc(10 * var(--vpx));
+  flex-direction: column;
+  gap: calc(4 * var(--vpx));
   margin: 0;
 }
 
 .fact {
-  flex: 1 1 0;
+  display: flex;
+  align-items: baseline;
+  gap: calc(8 * var(--vpx));
   padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
   border: 1px solid var(--panel-line);
 }
 
 .fact dt {
+  flex: 0 0 calc(34 * var(--vpx));
   color: var(--panel-fg-dim);
   font-size: calc(11 * var(--vpx));
 }
 
 .fact dd {
-  margin: calc(2 * var(--vpx)) 0 0;
+  margin: 0;
   font-variant-numeric: tabular-nums;
+}
+
+/* 运行页底部操作：一到两个按钮，「结束」用幽灵样式降权 */
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(6 * var(--vpx));
+  margin-top: calc(12 * var(--vpx));
+}
+
+.actions button {
+  padding: calc(5 * var(--vpx)) calc(14 * var(--vpx));
+  border: 1px solid var(--panel-fg);
+  background: var(--panel-fg);
+  color: var(--panel-bg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.actions button:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.actions button.ghost {
+  background: transparent;
+  color: var(--panel-fg-dim);
+  border-color: var(--panel-line);
 }
 
 .list {

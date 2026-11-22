@@ -7,10 +7,10 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **M1.5 面板骨架 + 应用设置模块完成**，并已开工 M2 的**配置块**（`timer.config` 可读写，番茄钟设置页五个值能真实修改）；下一步是 M2 状态机与持久化 |
+| 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**38 passed**）均通过（2026-11-22 19:41） |
-| 未验 | 番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起（本轮修了拖动抢点击，需实机点一次） |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**49 passed**）均通过（2026-11-22 20:05） |
+| 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
 
@@ -46,7 +46,19 @@
 - **界面**：时长与个数是直接键入的框（不用 `type=number`，它的 spinner 与滚轮在这个尺寸里只会误触）；护眼是一句话里嵌一个框——
   句子不动、只有数字可改，文案与调度才不会脱钩。
 
-接手第一件事：`pnpm tauri dev`，点最外那条柱 → 应直接进「应用设置」页；「我的」里点番茄钟那一行的 `›` → 改专注 25 → 200，退出再进，应显示 120 且重启后还在；把兜底宽度减到 0，那条柱应消失、而「我的」里应用设置那行仍能进。任何一步不对，先看 `PanelView.vue` 的 `commitField` / `nudgeWidth` 与 `models/timer.rs` 的 `normalized`、`barSpec.ts` 的 `clampColumns`。
+**C. M2 计时状态机（本轮新增）**
+
+- **七个命令**：`timer_get_state` / `start` / `pause` / `resume` / `stop` / `skip` / `reset`，全部返回同一份 `TimerView`（状态 + 四个派生量：`totalSeconds` / `elapsedSeconds` / `fill` / `todayRounds`）。派生量在 Rust 出口算，前端不自己推（ADR-004 §7、ADR-006 §3.2）。
+- **时间只有一处来源**：`Clock` 锚一对 `(Instant, unix 秒)`，之后全用单调时钟增量推算。用户改系统时间不会让计时跳变（ADR-004 §5）。
+- **1Hz 调度**：`lib.rs` 起一条 `sleep(1s)` 线程调 `scheduler_tick`，只在 `running` 时推进；到点切换阶段后落盘 + 发 `timer:state-changed` + `timer:phase-changed`，否则只发 `timer:tick`。空闲阻塞在 sleep，零 CPU。
+- **落盘只写权威字段**：`timer.state`（status/phase/startedAt/deadlineAt/pausedAt/remainingSeconds/completedFocusRounds）+ `timer.today`（本地日期 + 今日数）。运行期间不每秒写盘——`deadlineAt` 已经落过，重启能接上。
+- **`finish_phase` 的 `was_idle` 判断**：`skip` 在 idle 时只翻阶段、不趁机开跑。漏了这条，用户点"跳过"会突然开始计时。
+- **运行页**（`PanelView`）：阶段 / 自 / 已过（含百分比两位小数）/ 今日，四个 `dt-dd` 竖排；底部按状态给 开始 / 暂停·继续 / 结束。数据来自 `timer_get_state` + 两个事件。
+- **柱体**：`bar.source: 'timer'` 的模块在 `runtimeSpec` 里被运行时数据覆盖（fill / phase / paused），宿主只认 `source` 不认 id；`refreshColumns` 与 `syncLayout` 分开，1Hz 刷新不重设窗口几何。
+- **右键 = onToggle**：走 `bar.source` 判断要不要接，按状态 开跑 / 暂停 / 继续。
+- **还没做**：SQLite 三表、`focus_sessions`（Session 记录）、`currentSessionId` 恒为 null、`timer:completed` 事件、ADR-004 §10 的 7 项跨进程测试（休眠/杀进程/改系统时间）。
+
+接手第一件事：`pnpm tauri dev`，右键点番茄钟那条柱 → 应从 0 开始长；再右键暂停，柱体应变暗且有断口；等 25 分钟（或把专注改成 1 分钟）看是否自动进短休、运行页"今日"是否 +1。任何一步不对，先看 `services/timer_service.rs` 的 `finish_phase` 与 `scheduler_tick` 的锁顺序（settings → timer → settings）。
 
 ## 二、可立即推进
 
@@ -56,8 +68,8 @@
      （现在这三件事在「我的」页里还没有按钮——`MODULES` 是样本数据，做了管理动作也是假动作）
    - iframe 沙箱 + `postMessage` RPC + `permissions` 白名单 + `bar.onToggle`
    - 模块清单接上后替换 `src/modules/host/demoModules.ts` 整块；`removable` / `bar` / `panel` 三组字段按 ADR-002 §2.6 校验
-2. **M2 计时核心**（ADR-004 / ADR-007）：**配置块已完成**（`timer_get_config` / `timer_update_config` + `timer.config`）。剩下状态机六个操作、SQLite 三表、恢复语义、`bar_set_spec` 通路、ADR-004 §10 的 7 项测试。
-   状态机第一件事是读 `store.timer_config()` 拿时长——配置这一半不用返工。
+2. **M2 剩下的持久化**（ADR-007）：**配置块与状态机都已完成**（七个 `timer_*` 命令 + `timer.config` / `timer.state` / `timer.today` 三个键）。剩下 SQLite 三表、`focus_sessions` 落每条 Session、`currentSessionId`、ADR-004 §10 的 7 项恢复测试（休眠 / 杀进程 / 改系统时间 / 跨天）。
+   `timer.state` 与 `timer.today` 进库时键名不变，前端不用动。
 3. **装饰层 `frame`**：`edge-strip` 已随细条做完，`frame` 等真有模块需要时再实现。
 4. **应用设置还差的两项**（ADR-002 §2.12 暂不列）：打开数据目录（要 `opener` 能力）、恢复默认（只在真有人要求时加，它会一键抹掉调好的兜底宽度）。
 
@@ -76,7 +88,9 @@
 | 面板不随缩放缩小 | `k_panel = max(uiScale, 1) × dpr` | 设计如此：面板是文字，0.6 时字号只剩 7.2 CSS px |
 | hover 提亮 | `.column:hover { filter: brightness(1.2) }` | 柱窗口不被激活时 Chromium 的 hover 更新不可靠，需真实鼠标确认；无效就改"常亮 + 点击闪一下" |
 | `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*` / `timer_*`），等 SQLite 落地再统一 |
-| 番茄钟运行页三项是样本数据 | `已过 38%` / `阶段 focus` / 柱体 `fill 0.38` 写死在 `demoModules.ts` | 状态机（M2）落地后换成 `timer_get_state`；运行页已有一句话说明这一点 |
+| 没有 Session 记录 | `currentSessionId` 恒为 null，不进 `focus_sessions` | 统计（M6）与"每轮都留痕"都要它；SQLite 三表落地时补 |
+| `timer:completed` 事件暂不发 | 阶段切换只发 state-changed + phase-changed | 它属于统计口径（M6），那时与 `focus_sessions` 一起接 |
+| 内置模块的运行页由宿主内渲染 | `runPage.kind: 'timer'`，模板在 `PanelView.vue` | 临时形态：宿主只认 `kind` 不认 id，iframe 化后整页搬进模块自己的 HTML（ADR-002 §2.10 规则 6） |
 | 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 模块系统接上后换成 iframe RPC；`items` 声明结构不用变，只换这两个函数从哪来 |
 | 吃掉屏幕边缘 2 vpx | 主动接受，可关 | 兜底宽度可设到 0（那条柱直接不画）；位置选择交给用户 |
 

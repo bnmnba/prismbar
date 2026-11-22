@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 /// 却没有任何一个场景需要"短休 5 分钟、专注 3 小时"这样的不对称。
 pub const DURATION_MIN_SECONDS: u32 = 60;
 pub const DURATION_MAX_SECONDS: u32 = 7200;
-
 pub const FOCUS_SECONDS_DEFAULT: u32 = 1500;
 pub const SHORT_BREAK_SECONDS_DEFAULT: u32 = 300;
 pub const LONG_BREAK_SECONDS_DEFAULT: u32 = 900;
@@ -19,6 +18,101 @@ pub const LONG_BREAK_INTERVAL_MAX: u32 = 12;
 pub const EYE_REMINDER_ROUNDS_DEFAULT: u32 = 1;
 pub const EYE_REMINDER_ROUNDS_MIN: u32 = 1;
 pub const EYE_REMINDER_ROUNDS_MAX: u32 = 12;
+
+/// 三个阶段（ADR-004 §2）。`snake_case` 与柱体 BarSpec 的 `phase` 同名同值，
+/// 前端不必做一次字符串翻译。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Idle,
+    Running,
+    Paused,
+}
+
+/// 运行态。**只有这里存的才是权威**：`remaining_seconds` 在 `running` 时是派生值，
+/// 每次出口按 `deadline_at - now` 重算，不落盘（落盘的是 `deadline_at`，ADR-004 §2 / §3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerState {
+    pub status: Status,
+    pub phase: Phase,
+    /// UTC 秒；本次阶段开始的时刻。`idle` 时为 `None`。
+    pub started_at: Option<i64>,
+    /// UTC 秒；`running` 时必填，是唯一的时间承诺。
+    pub deadline_at: Option<i64>,
+    pub paused_at: Option<i64>,
+    /// `paused` 时它是权威值；`running` 时由 `deadline_at` 算出。
+    pub remaining_seconds: u32,
+    /// 只统计**完整走完**的 focus（ADR-004 §3）。
+    pub completed_focus_rounds: u32,
+    pub current_session_id: Option<String>,
+}
+
+impl Default for TimerState {
+    fn default() -> Self {
+        Self {
+            status: Status::Idle,
+            phase: Phase::Focus,
+            started_at: None,
+            deadline_at: None,
+            paused_at: None,
+            remaining_seconds: 0,
+            completed_focus_rounds: 0,
+            current_session_id: None,
+        }
+    }
+}
+
+/// 出口视图：状态 + 三个派生量（AGENTS 铁律 9：归一化只发生在出口那一层）。
+///
+/// 派生量不落盘。前端拿到的只有这一份，所以它不需要、也不允许自己再算一遍
+/// `elapsed / total`（ADR-004 §7：前端不得持有计时真相）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerView {
+    pub status: Status,
+    pub phase: Phase,
+    pub started_at: Option<i64>,
+    pub deadline_at: Option<i64>,
+    pub paused_at: Option<i64>,
+    pub completed_focus_rounds: u32,
+    /// 本阶段的总时长（秒），来自配置。
+    pub total_seconds: u32,
+    /// 已过（秒），= `total - remaining`。
+    pub elapsed_seconds: u32,
+    pub remaining_seconds: u32,
+    /// 0..1 的已过占比，柱体直接画它（ADR-004 §7）。
+    pub fill: f64,
+    /// 今天完整走完的番茄数（跨天自动归零）。
+    pub today_rounds: u32,
+}
+
+/// 今日计数：`date` 是本地日期 `YYYY-MM-DD`，跨天时整条重写。
+///
+/// 用本地日期而不是 UTC：用户说的"今天"是自己的今天，UTC 会在北京时间 8 点才翻页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TodayRounds {
+    pub date: String,
+    pub rounds: u32,
+}
+
+impl Default for TodayRounds {
+    fn default() -> Self {
+        Self {
+            date: String::new(),
+            rounds: 0,
+        }
+    }
+}
 
 /// 计时配置。整份存在 `settings` 的 `timer.config` 一个键里（ADR-004 §4）。
 ///

@@ -3,9 +3,12 @@ mod models;
 mod services;
 
 use models::layout::BarLayout;
+use services::clock_service::Clock;
 use services::settings_service::SettingsStore;
+use services::timer_service::TimerService;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::Manager;
 
 /// 面板当前是否有焦点。用来区分「用户点到别处」和「刚显示出来还没拿到焦点」——
@@ -47,9 +50,27 @@ pub fn run() {
             let ui_scale = store.ui_scale();
             let layout = BarLayout::default();
             let thickness = layout.thickness_vpx();
+            // 运行态从磁盘恢复：进程被杀、机器重启之后仍能接上（ADR-004 §9）
+            let timer_state = store.timer_state();
+            let today = store.today_rounds();
             app.manage(Mutex::new(store));
             app.manage(Mutex::new(layout));
             app.manage(Mutex::new(commands::panel::PanelState::default()));
+            app.manage(Mutex::new(TimerService::restore(
+                timer_state,
+                today,
+                Clock::new(),
+            )));
+
+            // 1Hz 计时推进（ADR-004 §8）。阻塞在 sleep 上，空闲时零 CPU；
+            // 进程退出就结束，不需要额外的停止信号。
+            let ticker = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(1000));
+                if let Err(error) = commands::timer::scheduler_tick(&ticker) {
+                    eprintln!("[prismbar] 计时调度失败：{error}");
+                }
+            });
 
             // 柱窗口在 tauri.conf.json 里是 visible=false，先定位再显示，
             // 避免默认位置闪一帧（ADR-003 §2.6）。
@@ -73,6 +94,13 @@ pub fn run() {
             commands::system::app_set_autostart,
             commands::timer::timer_get_config,
             commands::timer::timer_update_config,
+            commands::timer::timer_get_state,
+            commands::timer::timer_start,
+            commands::timer::timer_pause,
+            commands::timer::timer_resume,
+            commands::timer::timer_stop,
+            commands::timer::timer_skip,
+            commands::timer::timer_reset,
             commands::window::window_get_anchor,
             commands::window::window_set_anchor,
             commands::window::window_snap,

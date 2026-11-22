@@ -1,5 +1,5 @@
 use crate::models::anchor::{Edge, WindowAnchor};
-use crate::models::timer::TimerConfig;
+use crate::models::timer::{TimerConfig, TimerState, TodayRounds};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,6 +11,10 @@ const TICK_WIDTH_KEY: &str = "bar.tickWidth";
 const GUARD_WIDTH_KEY: &str = "bar.guardWidth";
 /// 整份计时配置存一个键（ADR-004 §4）：一次读、一次写，不拆成每字段一条。
 const TIMER_CONFIG_KEY: &str = "timer.config";
+/// 运行态。只存权威字段：`deadlineAt` 是唯一的时间承诺，剩余时间是它的派生物。
+const TIMER_STATE_KEY: &str = "timer.state";
+/// 今日番茄数。M2 建库后搬进 `focus_sessions` 按天聚合（ADR-007 §3）。
+const TIMER_TODAY_KEY: &str = "timer.today";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -216,6 +220,44 @@ impl SettingsStore {
         self.values.insert(TIMER_CONFIG_KEY.to_string(), value);
         self.flush()?;
         Ok(config)
+    }
+
+    /// 读运行态。解析失败就回 `idle`——宁可丢一次恢复，不可让应用起不来（ADR-004 §9）。
+    ///
+    /// 存进来的 `remainingSeconds` 是派生值，恢复时会被 `TimerService::restore` 按
+    /// `deadlineAt` 重算，这里不做归一化。
+    pub fn timer_state(&self) -> TimerState {
+        let Some(value) = self.values.get(TIMER_STATE_KEY) else {
+            return TimerState::default();
+        };
+
+        match serde_json::from_value::<TimerState>(value.clone()) {
+            Ok(state) => state,
+            Err(error) => {
+                eprintln!("[prismbar] timer.state 解析失败，已回 idle：{error}");
+                TimerState::default()
+            }
+        }
+    }
+
+    pub fn set_timer_state(&mut self, state: &TimerState) -> Result<(), String> {
+        let value = serde_json::to_value(state).map_err(|e| format!("计时状态序列化失败：{e}"))?;
+        self.values.insert(TIMER_STATE_KEY.to_string(), value);
+        self.flush()
+    }
+
+    pub fn today_rounds(&self) -> TodayRounds {
+        let Some(value) = self.values.get(TIMER_TODAY_KEY) else {
+            return TodayRounds::default();
+        };
+
+        serde_json::from_value::<TodayRounds>(value.clone()).unwrap_or_default()
+    }
+
+    pub fn set_today_rounds(&mut self, today: &TodayRounds) -> Result<(), String> {
+        let value = serde_json::to_value(today).map_err(|e| format!("今日计数序列化失败：{e}"))?;
+        self.values.insert(TIMER_TODAY_KEY.to_string(), value);
+        self.flush()
     }
 
     /// 原子写：先写临时文件再改名，避免中途断电留下半个 JSON。

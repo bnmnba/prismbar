@@ -6,6 +6,13 @@ import BarRail from '../components/bar/BarRail.vue'
 import { buildColumns, MODULES } from '../modules/host/demoModules'
 import { togglePanel } from '../services/panelService'
 import { appPing } from '../services/systemService'
+import { getTimerState, pauseTimer, resumeTimer, startTimer } from '../services/timerService'
+import {
+  TIMER_PHASE_CHANGED,
+  TIMER_STATE_CHANGED,
+  TIMER_TICK,
+} from '../services/timerService'
+import type { TimerState } from '../services/timerService'
 import { applyScale, getMetrics } from '../services/uiService'
 import { getAnchor, setLayout } from '../services/windowService'
 import type { UiMetrics } from '../services/uiService'
@@ -24,10 +31,19 @@ const DEFAULT_METRICS: UiMetrics = { scale: 1, tickWidth: 2, guardWidth: 2, guar
 const metrics = ref<UiMetrics>(DEFAULT_METRICS)
 const columns = ref<BarColumn[]>(buildColumns(MODULES, DEFAULT_METRICS.guardWidth))
 const offline = ref(false)
+/** 柱体要画的运行时数据：进度、阶段、暂停。Rust 是唯一来源（ADR-004 §7）。 */
+const timerState = ref<TimerState | null>(null)
 
 const edge = ref<BarEdge>('right')
 
 const unlisteners: UnlistenFn[] = []
+
+/**
+ * 只重算渲染用的柱（不碰窗口厚度）。1Hz 刷新走这条，避免每秒重设一次窗口几何。
+ */
+function refreshColumns() {
+  columns.value = buildColumns(MODULES, metrics.value.guardWidth, timerState.value)
+}
 
 /**
  * 重建柱布局并上报。顺序 = 模块在面板里的顺序，兜底柱恒在最后。
@@ -35,7 +51,8 @@ const unlisteners: UnlistenFn[] = []
  * 以它为准——柱宽越界时状态跟着宿主走，不留第二份真相。
  */
 async function syncLayout() {
-  const next = buildColumns(MODULES, metrics.value.guardWidth)
+  refreshColumns()
+  const next = columns.value
 
   try {
     const applied = await setLayout(next.map((column) => column.width))
@@ -44,7 +61,6 @@ async function syncLayout() {
       width: applied.widths[index] ?? column.width,
     }))
   } catch (error) {
-    columns.value = next
     console.error('[prismbar] 上报柱布局失败', error)
   }
 }
@@ -68,8 +84,7 @@ async function onPointer(payload: PointerPayload) {
   if (module === null) return
 
   if (payload.button === 'right') {
-    // M2：该模块的 onToggle（计时模块 = 暂停/继续）
-    console.info(`[prismbar] 右键：${module} 的 onToggle`)
+    await toggleTimer(module)
     return
   }
 
@@ -77,6 +92,30 @@ async function onPointer(payload: PointerPayload) {
     await togglePanel(module)
   } catch (error) {
     console.error('[prismbar] 打开面板失败', error)
+  }
+}
+
+/**
+ * 柱体右键 = 该模块的 `onToggle`。计时模块按当前状态决定动作：
+ * 未开始就开跑，在跑就暂停，暂停就继续（ADR-003 §2.1 的两动作点击）。
+ *
+ * 用 `bar.source` 判断这个模块认不认右键，不写死 id（AGENTS 铁律 17）。
+ */
+async function toggleTimer(moduleId: string) {
+  const module = MODULES.find((entry) => entry.id === moduleId)
+  if (module?.bar.source !== 'timer') return
+
+  const status = timerState.value?.status
+  try {
+    timerState.value =
+      status === 'running'
+        ? await pauseTimer()
+        : status === 'paused'
+          ? await resumeTimer()
+          : await startTimer()
+    refreshColumns()
+  } catch (error) {
+    console.error('[prismbar] 计时切换失败', error)
   }
 }
 
@@ -97,7 +136,25 @@ onMounted(async () => {
     console.error('[prismbar] 后端未连通', error)
   }
 
+  try {
+    timerState.value = await getTimerState()
+  } catch (error) {
+    console.error('[prismbar] 读取计时状态失败', error)
+  }
+
   await syncLayout()
+
+  // 计时数据只影响柱体颜色与高度，不改变窗口厚度：走 refreshColumns，不重报布局
+  const applyTimer = (state: TimerState) => {
+    timerState.value = state
+    refreshColumns()
+  }
+
+  unlisteners.push(
+    await listen<TimerState>(TIMER_STATE_CHANGED, (event) => applyTimer(event.payload)),
+    await listen<TimerState>(TIMER_TICK, (event) => applyTimer(event.payload)),
+    await listen<TimerState>(TIMER_PHASE_CHANGED, (event) => applyTimer(event.payload)),
+  )
 
   // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排
   unlisteners.push(

@@ -9,7 +9,7 @@ import {
   UI_SCALE_STEP,
 } from '../../services/uiService'
 import { getTimerConfig, updateTimerConfig } from '../../services/timerService'
-import type { ConfigValues } from '../../services/timerService'
+import type { ConfigValues, TimerState } from '../../services/timerService'
 import { clampColumns, idleSpec } from './barSpec'
 
 /**
@@ -66,13 +66,21 @@ export interface ModuleEntry {
   summary: string
   /** 清单 `removable`：内置模块为 false（可隐藏、可排序，不可删除） */
   removable: boolean
-  /** 清单 `bar`：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底 */
-  bar: { renders: boolean; width: number; pin: 'last' | null }
+  /**
+   * 清单 `bar`：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底；
+   * `source` 说明运行时数据从哪来——宿主只认这个类型，不认模块 id（铁律 17）。
+   */
+  bar: { renders: boolean; width: number; pin: 'last' | null; source: 'timer' | 'static' }
   /** 清单 `panel.tab`：切换条上有没有入口。`false` 要求同时没有运行页 */
   tab: boolean
   spec: BarSpec
-  /** 运行页；`null` = 作者没做，点击柱条落到设置页 */
-  runPage: { note: string | null } | null
+  /**
+   * 运行页；`null` = 作者没做，点击柱条落到设置页。
+   *
+   * `kind` 是**临时契约**：内置模块的运行页现在由宿主内渲染（等 iframe 化后
+   * 这一页整块搬到模块自己的 HTML 里）。宿主只认 `kind`，不认模块 id。
+   */
+  runPage: { kind: 'timer' } | null
   /** 设置页；`null` = 作者没做，「我的」里那一行就没有 `›` */
   settingsPage: ModuleSettingsPage | null
 }
@@ -89,20 +97,19 @@ export const MODULES: ModuleEntry[] = [
     name: '番茄钟',
     summary: '专注、短休、长休三段循环；护眼提醒按番茄钟的节奏触发',
     removable: false,
-    bar: { renders: true, width: 3, pin: null },
+    bar: { renders: true, width: 3, pin: null, source: 'timer' },
     tab: true,
+    // 静态部分：颜色与图层。进度 / 阶段 / 暂停由 `bar.source: 'timer'` 在运行时覆盖
     spec: {
       version: 2,
       module: 'timer',
-      fill: { value: 0.38, color: 'phase' },
+      fill: { value: 0, color: 'phase' },
       layers: [],
       phase: 'focus',
       paused: false,
-      revision: 1,
+      revision: 0,
     },
-    runPage: {
-      note: '计时状态机（M2）落地前，这三项是样本数据。设置页里的时长已经真实保存。',
-    },
+    runPage: { kind: 'timer' },
     settingsPage: {
       items: [
         { kind: 'minutes', label: '专注', key: 'focusSeconds', note: '1–120 分钟。' },
@@ -132,7 +139,7 @@ export const MODULES: ModuleEntry[] = [
     summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
     removable: false,
     // 宽度由 `bar.guardWidth` 决定，这里只是还没有度量值时的初值
-    bar: { renders: true, width: 2, pin: 'last' },
+    bar: { renders: true, width: 2, pin: 'last', source: 'static' },
     tab: false,
     spec: idleSpec(PREFS_MODULE_ID),
     // 没有运行页：点它那条柱落到这一页（ADR-002 §2.10 规则 4）
@@ -188,14 +195,37 @@ export const TAB_MODULES: ModuleEntry[] = MODULES.filter((module) => module.tab)
  * 顺序 = 面板里的顺序；`bar.pin: "last"` 的模块沉到最外。
  * 兜底柱的宽度是它自己的设置项，**与起止刻度宽度无关**（ADR-003 §2.4.2）。
  */
-export function buildColumns(modules: ModuleEntry[], guardWidth: number): BarColumn[] {
+export function buildColumns(
+  modules: ModuleEntry[],
+  guardWidth: number,
+  timer: TimerState | null = null,
+): BarColumn[] {
   const content = modules
     .filter((module) => module.bar.renders && module.bar.pin !== 'last')
-    .map((module) => ({ width: module.bar.width, spec: module.spec }))
+    .map((module) => ({ width: module.bar.width, spec: runtimeSpec(module, timer) }))
 
   const pinned = modules
     .filter((module) => module.bar.renders && module.bar.pin === 'last')
     .map((module) => ({ width: guardWidth, spec: idleSpec(module.id) }))
 
   return clampColumns([...content, ...pinned])
+}
+
+/**
+ * 柱的 spec = 模块声明的静态部分（颜色、图层）+ 运行时数据（进度、阶段、暂停）。
+ *
+ * `bar.source` 说明这条柱的数据从哪来：宿主只认这个类型，**不认模块 id**
+ * （AGENTS 铁律 17）。将来第二个计时类模块接进来，改清单即可，不必动宿主。
+ * `source: 'static'` 的柱用模块自己声明的那份 spec（比如兜底柱恒满格）。
+ */
+function runtimeSpec(module: ModuleEntry, timer: TimerState | null): BarSpec {
+  if (module.bar.source !== 'timer' || timer === null) return module.spec
+
+  return {
+    ...module.spec,
+    fill: { value: timer.fill, color: 'phase' },
+    phase: timer.phase,
+    paused: timer.status === 'paused',
+    revision: timer.elapsedSeconds,
+  }
 }
