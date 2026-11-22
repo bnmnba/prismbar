@@ -1,29 +1,20 @@
 # OneRing
 
-本地优先的 Windows 番茄钟护眼工具。入口是一条**贴屏幕边缘的柱状进度条**：柱高是剩余时间，颜色是阶段，点一下开始/暂停。
+本地优先的 Windows 番茄钟护眼工具。入口是一条**贴屏幕边缘的柱状进度条**：柱高是已过时间，颜色是阶段，点柱体开面板，点下端三角暂停/继续。
 
 不登录、不联网、无遥测。V0.1 只做这一件事，做扎实。
 
 | 文档 | 内容 |
 |---|---|
-| `AGENTS.md` | 落地约定：铁律、目录、契约、窗口几何、里程碑验收 |
-| `docs/ADR-001-…贴边柱.md` | 为什么不是圆环，技术方案怎么重算 |
-| `docs/OneRing V0.1 技术方案与开源拆解.md` | 技术基线：架构、状态机、存储、开源参考 |
+| `AGENTS.md` | 工作原则、禁止项、工程铁律、文档索引 |
+| `TODO.md` | 当前进度与待办 |
+| `docs/ADR-*.md` | 全部设计细节；文件名即内容概述 |
 
 ## 1. 现在到哪一步
 
-**M0 之前，仓库里还没有代码。** 先补工具链（本机缺 MSVC 与 Rust）：
+**M0 已完成**：Tauri 2 + Vue 3 + TS 脚手架可跑，柱窗口能按锚点贴边（透明、无边框、置顶、不抢焦点），锚点几何有 8 项 `cargo test` 覆盖。工具链已就位（Node 22 / pnpm 10 / Rust 1.100 msvc / VS2022 + Win SDK / WebView2）。
 
-```powershell
-winget install --id Microsoft.VisualStudio.2022.Community --source winget --force --override "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.22621 --addProductLang En-us"
-
-winget install --id Rustlang.Rustup -e
-
-# 验证
-rustc -V && cargo -V && rustup default stable-x86_64-pc-windows-msvc
-```
-
-已有：Node v22 / pnpm 10 / git / WebView2。然后 `M0 脚手架 → ADR-001 §8 的 8 项冒烟验证 → 计时状态机`。
+进度与待办见 `TODO.md`；下一步是 M1 贴边柱（三区交互 + BarSpec），验收标准见 `docs/ADR-008`。
 
 ## 2. 决策记录
 
@@ -42,18 +33,22 @@ rustc -V && cargo -V && rustup default stable-x86_64-pc-windows-msvc
 
 结论：技术栈不变，仍是 Tauri 2 + Vue 3 + Rust；但"透明窗口"从必经路径降级为可回退项。
 
+**2026-11-22 · 柱高语义：剩余 → 已过**
+
+柱高从"还剩多少"改成"已经过了多少"（`fill = elapsed / total`）。理由：增长比缩短更容易读出方向，也不与"电量不足"混淆。宿主只认 0..1 的已完成比例，这个数怎么算归计时模块（详见 ADR-003 §2.3、ADR-004 §7）。
+
 ## 3. 版本路线
 
 不做"每个模块都做成成熟产品"，只做一条主线：**时间 → 任务 → 记录**。
 
 | 阶段 | 版本 | 内容 |
 |---|---|---|
-| 一 · 最小可用 | V0.1 | 贴边柱、托盘、番茄钟、护眼提醒、统计（= AGENTS 的 M0–M6） |
+| 一 · 最小可用 | V0.1 | 贴边柱、托盘、番茄钟、护眼提醒、统计（= ADR-008 的 M0–M6） |
 | 二 · 日常工具 | V0.2 / V0.3 / V0.4 | 任务中心 · 日历与纪念日 · 速记与知识库 |
 | 三 · 完整系统 | V0.5 / V0.6 / V1.0 | 全局搜索 · 统计中心 · 备份与数据安全 |
 | 四 · 多设备 | V2.0 | 同步（Git 或其他，届时再定） |
 
-> 版本号已按"阶段优先"重排：原来的 V0.1 底座 / V0.2 圆环 / V0.3 时间中心 合并为现 V0.1（也正是 AGENTS 里 M0–M6 的全部验收内容），后续版本号依次前移。仓库还没有代码，重排零成本。
+> 版本号已按"阶段优先"重排：原来的 V0.1 底座 / V0.2 圆环 / V0.3 时间中心 合并为现 V0.1（也正是 ADR-008 里 M0–M6 的全部验收内容），后续版本号依次前移。
 
 取舍：不为了先做知识库而牺牲时间中心的完成度。OneRing 的独特之处不是再造一个 Obsidian 或 TickTick，而是让时间、任务、记录自然连起来。
 
