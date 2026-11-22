@@ -217,7 +217,7 @@ interface TemplatePart {
   index: number | null
 }
 
-/** 把「每 {0} 个番茄钟的第 {1} 分钟」切成文字与占位。 */
+/** 把「每 {0} 个番茄钟结束、进入休息时……」切成文字与占位。占位可以只有一个。 */
 function templateParts(template: string): TemplatePart[] {
   const parts: TemplatePart[] = []
   const pattern = /\{(\d+)\}/g
@@ -600,6 +600,10 @@ function onKeydown(event: KeyboardEvent) {
               </span>
               <span v-if="row.widthKind === 'guard' && !metrics.guardWidthSet" class="setting-value">
                 默认
+              </span>
+              <!-- 0 是"这条边不要兜底柱"，柱会当场消失，得明说一句，否则像点坏了 -->
+              <span v-else-if="row.widthKind === 'guard' && currentValue(row.widthKind) === 0" class="setting-value">
+                已隐藏这条柱
               </span>
               <span class="setting-note">{{ row.note }}</span>
             </template>

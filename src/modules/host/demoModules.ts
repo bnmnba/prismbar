@@ -38,8 +38,8 @@ export type SettingItem =
   | { kind: 'count'; label: string; key: string; note: string | null }
   /**
    * 一句话里嵌几个可编辑数字：`template` 里的 `{0}` `{1}` 依次对应 `fields`。
-   * 护眼提醒就是这种——「每 {0} 个番茄钟的第 {1} 分钟，看远处 20 秒」，
-   * 数字可改、句子不动，文案才不会与实际调度脱钩。
+   * 护眼提醒就是这种——「每 {0} 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」，
+   * 数字可改、句子不动，文案才不会与实际调度脱钩。占位符可以只有一个。
    */
   | { kind: 'inline'; label: string; template: string; fields: string[]; note: string | null }
 
@@ -117,9 +117,9 @@ export const MODULES: ModuleEntry[] = [
         {
           kind: 'inline',
           label: '护眼提醒',
-          template: '每 {0} 个番茄钟的第 {1} 分钟，看远处 20 秒',
-          fields: ['eyeReminderEveryRounds', 'eyeReminderAtMinute'],
-          note: '提醒落在专注阶段内部：第几分钟不能超过专注时长，改专注时长会把它一起夹下来。',
+          template: '每 {0} 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒',
+          fields: ['eyeReminderEveryRounds'],
+          note: '触发点是番茄钟走完、进入休息的那一刻，不在专注中途。遮屏本体属 M4，现在只保存这个轮次。',
         },
       ],
       config: { load: getTimerConfig, save: updateTimerConfig },
@@ -159,7 +159,7 @@ export const MODULES: ModuleEntry[] = [
           label: '兜底柱宽度',
           min: GUARD_WIDTH_MIN,
           max: GUARD_WIDTH_MAX,
-          note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。',
+          note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。设为 0 则这条柱不显示，本页改从「我的 → 应用设置」进入。',
         },
         {
           kind: 'autostart',

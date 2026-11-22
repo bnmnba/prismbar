@@ -9,8 +9,8 @@
 |---|---|
 | 阶段 | **M1.5 面板骨架 + 应用设置模块完成**，并已开工 M2 的**配置块**（`timer.config` 可读写，番茄钟设置页五个值能真实修改）；下一步是 M2 状态机与持久化 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**36 passed**）均通过（2026-11-22 19:10） |
-| 未验 | 番茄钟五个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起（本轮修了拖动抢点击，需实机点一次） |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**38 passed**）均通过（2026-11-22 19:41） |
+| 未验 | 番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起（本轮修了拖动抢点击，需实机点一次） |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
 
@@ -21,7 +21,7 @@
 **A. 应用设置模块**
 
 - **兜底柱改成应用设置的柱**：模块 id `prefs`，`edge-guard` 这个名字不再存在。它 `removable:false` + `bar.renders:true` + `bar.pin:"last"` + `panel.run:false` + `panel.tab:false`，宿主不认识这个 id（ADR-002 §2.12）。
-- **两个柱宽分开**：`bar.tickWidth`（2–6，全局）与 `bar.guardWidth`（2–12，按「屏幕 × 边」各存）。默认都是 2，但改一个不动另一个（ADR-003 §2.4.2）。
+- **两个柱宽分开**：`bar.tickWidth`（2–6，全局）与 `bar.guardWidth`（**0–12**，按「屏幕 × 边」各存）。默认都是 2，但改一个不动另一个（ADR-003 §2.4.2）。兜底宽度可以是 0 = 这条边不要兜底柱：那条柱在 `clampColumns` 里被滤掉（不是"0 像素宽的柱"），应用设置改从「我的」进；柱体厚度不会因此变 0（至少留一条占位柱）。
 - **缩放可写**：`ui_set_scale` 写盘后会重设柱窗矩形、重摆面板并广播。面板的 `--vpx` 用 `max(scale, 1)`，不跟着缩小（ADR-011 §2.7）。
 - **开机启动**：`app_get_autostart` / `app_set_autostart` 直写 `HKCU\…\Run`，没有引入新依赖。**开发构建下 `available: false`**，设置页的开关禁用并说明。
 - **置顶重申**：`window_service::keep_topmost` 起一条线程挂 `EVENT_SYSTEM_FOREGROUND`，只在"真被压住"时把柱窗挪回 TOPMOST 带顶（ADR-003 §2.6）。
@@ -36,15 +36,17 @@
 **B. M2 配置块（番茄钟的可改值）**
 
 - **`timer.config` 整份一个键**存在 `settings.json`（ADR-004 §4）。M2 建库时原样搬进 `settings` 表，键名不变。
-- **八个键**：三段时长（秒存、分显，须为 60 的整倍）、`longBreakInterval`、两个自动开关、`eyeReminderEveryRounds` + `eyeReminderAtMinute`。
-- **护眼不再是独立周期**：「每 N 个番茄钟的第 M 分钟，看远处 20 秒」。`M` 的上限是专注分钟数，改专注时长会把它一起夹下来。
-  这条推翻了 ADR-004 §8 原"按自己的周期独立跑"，连带改了 **AGENTS 铁律 6**。
+- **七个键**：三段时长（秒存、分显，须为 60 的整倍）、`longBreakInterval`、两个自动开关、`eyeReminderEveryRounds`。
+- **护眼挂在阶段切换上**（2026-11-22 第二次修订）：「每 N 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」。
+  原先的 `eyeReminderAtMinute`（专注第 M 分钟）已删除——那版会与阶段结束撞车，且带来"M 的上限跟着专注时长走"的跨字段耦合。
+  代价：老配置里若有该键，`deny_unknown_fields` 会让它整份回默认（ADR-004 §4「删键的代价」）。连带改了 **AGENTS 铁律 6**。
+  遮屏本体属 M4，现在只存轮次，设置页那句 note 已直说。
 - **范围的唯一权威在 Rust**（`models/timer.rs` 的 `normalized()`）。前端不夹取，写什么由返回值回填——输入 200 分钟会变成 120。
 - **`deny_unknown_fields`**：拼错的键直接报错，不静默忽略。
-- **界面**：时长与个数是直接键入的框（不用 `type=number`，它的 spinner 与滚轮在这个尺寸里只会误触）；护眼是一句话里嵌两个框——
+- **界面**：时长与个数是直接键入的框（不用 `type=number`，它的 spinner 与滚轮在这个尺寸里只会误触）；护眼是一句话里嵌一个框——
   句子不动、只有数字可改，文案与调度才不会脱钩。
 
-接手第一件事：`pnpm tauri dev`，点最外那条柱 → 应直接进「应用设置」页；「我的」里点番茄钟那一行的 `›` → 改专注 25 → 200，退出再进，应显示 120 且重启后还在；把专注改成 15，护眼的"第 20 分钟"应变成 15。四步任何一步不对，先看 `PanelView.vue` 的 `commitField` 与 `models/timer.rs` 的 `normalized`。
+接手第一件事：`pnpm tauri dev`，点最外那条柱 → 应直接进「应用设置」页；「我的」里点番茄钟那一行的 `›` → 改专注 25 → 200，退出再进，应显示 120 且重启后还在；把兜底宽度减到 0，那条柱应消失、而「我的」里应用设置那行仍能进。任何一步不对，先看 `PanelView.vue` 的 `commitField` / `nudgeWidth` 与 `models/timer.rs` 的 `normalized`、`barSpec.ts` 的 `clampColumns`。
 
 ## 二、可立即推进
 
@@ -76,7 +78,7 @@
 | `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*` / `timer_*`），等 SQLite 落地再统一 |
 | 番茄钟运行页三项是样本数据 | `已过 38%` / `阶段 focus` / 柱体 `fill 0.38` 写死在 `demoModules.ts` | 状态机（M2）落地后换成 `timer_get_state`；运行页已有一句话说明这一点 |
 | 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 模块系统接上后换成 iframe RPC；`items` 声明结构不用变，只换这两个函数从哪来 |
-| 吃掉屏幕边缘 2 vpx | 主动接受 | 位置选择交给用户；兜底柱的设置项里已有一句说明 |
+| 吃掉屏幕边缘 2 vpx | 主动接受，可关 | 兜底宽度可设到 0（那条柱直接不画）；位置选择交给用户 |
 
 ## 四、未决
 
@@ -88,7 +90,6 @@
 6. 面板已开在某模块的**设置页**时，再点那一条柱：收起（现状），还是切回该模块的运行页？两种都能解释成"我要用它"，等真实用一轮再定。
 7. 横向贴边（上/下边）时，点中位置容易落在最外那条柱上。合并成应用设置后"点开设置"不再算意外，但"想点番茄钟却开了设置"仍是真风险，等真实用一轮看要不要把它从命中里排掉。
 8. 置顶重申要不要给"全屏时让位"的反向偏好？它需要全屏检测（SetWinEventHook 不够，要判前台窗口是否覆盖整块屏），属 M4 的范围。
-9. 护眼提醒的 `eyeReminderAtMinute` 允许等于专注分钟数，此时提醒与阶段结束会撞在一起。要不要把上限收到 `focusMinutes - 1`（强制留缓冲）？等 M4 真的做触发时用一轮再定。
 
 ## 五、文档欠账
 

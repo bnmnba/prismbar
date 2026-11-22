@@ -14,11 +14,11 @@ pub const LONG_BREAK_INTERVAL_DEFAULT: u32 = 4;
 pub const LONG_BREAK_INTERVAL_MIN: u32 = 1;
 pub const LONG_BREAK_INTERVAL_MAX: u32 = 12;
 
-/// 护眼提醒挂在专注阶段上：「每 N 个番茄钟的第 M 分钟，看远处 20 秒」（ADR-004 §4）。
+/// 护眼提醒挂在阶段切换上：「每 N 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」
+/// （ADR-004 §4）。只有 N 可配——秒钟的 20 是 20-20-20 的常量，M4 实现遮屏时定义一次。
 pub const EYE_REMINDER_ROUNDS_DEFAULT: u32 = 1;
 pub const EYE_REMINDER_ROUNDS_MIN: u32 = 1;
 pub const EYE_REMINDER_ROUNDS_MAX: u32 = 12;
-pub const EYE_REMINDER_AT_MINUTE_DEFAULT: u32 = 20;
 
 /// 计时配置。整份存在 `settings` 的 `timer.config` 一个键里（ADR-004 §4）。
 ///
@@ -34,8 +34,6 @@ pub struct TimerConfig {
     pub auto_start_focus: bool,
     pub auto_start_break: bool,
     pub eye_reminder_every_rounds: u32,
-    /// 在该番茄钟的第几分钟提醒。上限是专注分钟数，见 `normalized`。
-    pub eye_reminder_at_minute: u32,
 }
 
 impl Default for TimerConfig {
@@ -48,23 +46,15 @@ impl Default for TimerConfig {
             auto_start_focus: false,
             auto_start_break: true,
             eye_reminder_every_rounds: EYE_REMINDER_ROUNDS_DEFAULT,
-            eye_reminder_at_minute: EYE_REMINDER_AT_MINUTE_DEFAULT,
         }
     }
 }
 
 impl TimerConfig {
     /// 夹取到合法范围，并把秒对齐到 60 的整倍。写入与读出两侧都调它。
-    ///
-    /// **顺序有讲究**：先定专注时长，再夹护眼分钟——后者的上限来自前者。
-    /// 改专注时长会把提醒分钟一起夹下来（15 分钟的专注不该配"第 20 分钟提醒"），
-    /// 这是有意为之：宁可丢一次越界设置，也不留一个永不触发的值（ADR-004 §4）。
     pub fn normalized(self) -> Self {
-        let focus_seconds = align_to_minute(self.focus_seconds);
-        let focus_minutes = focus_seconds / 60;
-
         Self {
-            focus_seconds,
+            focus_seconds: align_to_minute(self.focus_seconds),
             short_break_seconds: align_to_minute(self.short_break_seconds),
             long_break_seconds: align_to_minute(self.long_break_seconds),
             long_break_interval: self
@@ -75,8 +65,6 @@ impl TimerConfig {
             eye_reminder_every_rounds: self
                 .eye_reminder_every_rounds
                 .clamp(EYE_REMINDER_ROUNDS_MIN, EYE_REMINDER_ROUNDS_MAX),
-            // 专注最短 1 分钟，所以下界 1 永远有效，不会出现 clamp(1, 0)
-            eye_reminder_at_minute: self.eye_reminder_at_minute.clamp(1, focus_minutes),
         }
     }
 }
@@ -99,7 +87,6 @@ mod tests {
         assert_eq!(config.long_break_seconds, 900);
         assert_eq!(config.long_break_interval, 4);
         assert_eq!(config.eye_reminder_every_rounds, 1);
-        assert_eq!(config.eye_reminder_at_minute, 20);
         assert!(!config.auto_start_focus);
         assert!(config.auto_start_break);
         // 默认值本身必须是规范形，否则每次读出都会"变一次"
@@ -122,25 +109,25 @@ mod tests {
     }
 
     #[test]
-    fn eye_reminder_minute_follows_focus_length() {
-        // 专注缩到 15 分钟，第 20 分钟的提醒必须跟着降下来
-        let config = TimerConfig {
+    fn focus_length_does_not_touch_eye_reminder() {
+        // 提醒挂在阶段切换上，与专注多长无关——这是删掉 `eyeReminderAtMinute` 换来的解耦。
+        let short = TimerConfig {
             focus_seconds: 900,
-            eye_reminder_at_minute: 20,
+            eye_reminder_every_rounds: 2,
             ..TimerConfig::default()
         }
         .normalized();
 
-        assert_eq!(config.eye_reminder_at_minute, 15);
+        assert_eq!(short.focus_seconds, 900);
+        assert_eq!(short.eye_reminder_every_rounds, 2);
+    }
 
-        // 再改回 25 分钟：不回弹到 20，一份真相
-        let back = TimerConfig {
-            focus_seconds: 1500,
-            ..config
-        }
-        .normalized();
-
-        assert_eq!(back.eye_reminder_at_minute, 15);
+    #[test]
+    fn legacy_at_minute_key_is_rejected_into_reset() {
+        // 上一版存过 `eyeReminderAtMinute`。删键 + deny_unknown_fields 意味着老配置不再能解析，
+        // 读出来会整份回默认——这是刻意的取舍，写在 ADR-004 §4「删键的代价」里。
+        let error = serde_json::from_str::<TimerConfig>(r#"{"eyeReminderAtMinute": 20}"#).unwrap_err();
+        assert!(error.to_string().contains("eyeReminderAtMinute"));
     }
 
     #[test]
@@ -169,6 +156,6 @@ mod tests {
 
         assert_eq!(config.focus_seconds, 1800);
         assert_eq!(config.short_break_seconds, SHORT_BREAK_SECONDS_DEFAULT);
-        assert_eq!(config.eye_reminder_at_minute, EYE_REMINDER_AT_MINUTE_DEFAULT);
+        assert_eq!(config.eye_reminder_every_rounds, EYE_REMINDER_ROUNDS_DEFAULT);
     }
 }

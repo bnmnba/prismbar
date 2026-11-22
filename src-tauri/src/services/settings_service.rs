@@ -28,8 +28,12 @@ pub const TICK_WIDTH_MAX: f64 = 6.0;
 
 /// 兜底柱的宽度（vpx）。按「屏幕 × 边」各存一份——每块屏、每条边被遮挡的像素数不同，
 /// 一个全局值盖不住（ADR-011 §2.3）。上限给到 12：它是补偿量，圆角屏与前摄遮挡可能吃很多。
+///
+/// **下限是 0**：0 表示这条边没被吃掉，用户不需要兜底柱（ADR-003 §2.4.2）。
+/// 它不是一个"0 像素宽的柱"，而是一条**不存在的柱**——前端在拼布局时就把它滤掉，
+/// 所以 0 永远不会流进 `bar_set_layout`。
 pub const GUARD_WIDTH_DEFAULT: f64 = 2.0;
-pub const GUARD_WIDTH_MIN: f64 = 2.0;
+pub const GUARD_WIDTH_MIN: f64 = 0.0;
 pub const GUARD_WIDTH_MAX: f64 = 12.0;
 
 /// 兜底宽度的一个格子：`"<monitorId>|<edge>"`，主显示器写 `"primary"`。
@@ -262,9 +266,22 @@ mod tests {
         // 换一条边还是默认：一个全局值盖不住每块屏每条边（ADR-011 §2.3）
         assert_eq!(store.guard_width(None, Edge::Left), (GUARD_WIDTH_DEFAULT, false));
 
-        // 夹取
+        // 夹取：0 是合法值（这条边不用兜底柱），负数才越界
         assert_eq!(store.set_guard_width(None, Edge::Left, 99.0).unwrap(), GUARD_WIDTH_MAX);
-        assert_eq!(store.set_guard_width(None, Edge::Left, 0.0).unwrap(), GUARD_WIDTH_MIN);
+        assert_eq!(store.set_guard_width(None, Edge::Left, 0.0).unwrap(), 0.0);
+        assert_eq!(store.set_guard_width(None, Edge::Left, -3.0).unwrap(), GUARD_WIDTH_MIN);
+    }
+
+    #[test]
+    fn guard_width_zero_is_a_choice_not_an_absence() {
+        let mut store = store("guard-zero");
+
+        store.set_guard_width(None, Edge::Right, 0.0).unwrap();
+
+        // 0 与"没设过"必须能分开：前者是用户明确选"这条边不要兜底柱"，
+        // 后者只是回默认 2。混成一个，设置页就没法显示"默认"两个字。
+        assert_eq!(store.guard_width(None, Edge::Right), (0.0, true));
+        assert_eq!(store.guard_width(None, Edge::Left), (GUARD_WIDTH_DEFAULT, false));
     }
 
     #[test]
@@ -286,7 +303,7 @@ mod tests {
             .set_timer_config(&TimerConfig {
                 focus_seconds: 1800,
                 long_break_interval: 6,
-                eye_reminder_at_minute: 10,
+                eye_reminder_every_rounds: 2,
                 ..TimerConfig::default()
             })
             .unwrap();

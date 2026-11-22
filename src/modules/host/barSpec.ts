@@ -3,6 +3,8 @@ import type { BarColumn, BarEdgeStrip, BarLayer, BarSpec } from '../../types/bar
 /** 单条柱宽度区间（vpx，ADR-011 §2.5），与 Rust `models::layout` 同一口径。 */
 export const BAR_WIDTH_MIN = 2
 export const BAR_WIDTH_MAX = 12
+/** 没有模块占柱时的占位宽度（vpx），与 Rust `DEFAULT_BAR_WIDTH` 一致。 */
+export const BAR_WIDTH_DEFAULT = 3
 /** 内容柱最多 4 条；兜底柱恒占最后一条，合计上限 5（ADR-003 §2.4）。 */
 export const MAX_COLUMNS = 5
 
@@ -49,19 +51,30 @@ export function clampSpec(raw: BarSpec): BarSpec {
 
 /** 柱宽夹进 2–12 vpx；非法值回默认 3。 */
 export function clampColumnWidth(raw: number): number {
-  if (!Number.isFinite(raw)) return 3
+  if (!Number.isFinite(raw)) return BAR_WIDTH_DEFAULT
   return Math.min(BAR_WIDTH_MAX, Math.max(BAR_WIDTH_MIN, Math.round(raw)))
 }
 
 /**
  * 最多保留前 MAX_COLUMNS 条——顺序就是模块在面板里的顺序。
  * 超出部分直接丢弃而不是排队：柱体不该因为模块变多而无上限地占屏（ADR-003 §2.4）。
+ *
+ * **宽度 ≤ 0 的柱在这里消失**：0 的语义是"这条边不用补偿"（兜底柱，ADR-003 §2.4.2），
+ * 不是"一条 0 像素宽的柱"。留着它会变成点不到的 DOM 节点，也会把厚度算成 0。
  */
 export function clampColumns(columns: BarColumn[]): BarColumn[] {
-  return columns.slice(0, MAX_COLUMNS).map((column) => ({
-    width: clampColumnWidth(column.width),
-    spec: clampSpec(column.spec),
-  }))
+  const kept = columns
+    .filter((column) => !(Number.isFinite(column.width) && column.width <= 0))
+    .slice(0, MAX_COLUMNS)
+    .map((column) => ({
+      width: clampColumnWidth(column.width),
+      spec: clampSpec(column.spec),
+    }))
+
+  // 一条都不剩时补一条占位柱：柱体是唯一入口，厚度 0 会让整个应用消失（ADR-003 §2.4.2）
+  return kept.length > 0
+    ? kept
+    : [{ width: BAR_WIDTH_DEFAULT, spec: idleSpec() }]
 }
 
 export function toneOf(spec: BarSpec): BarTone {

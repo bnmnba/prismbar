@@ -28,7 +28,11 @@ export const UI_SCALE_STEP = 0.1
 export const TICK_WIDTH_MIN = 2
 export const TICK_WIDTH_MAX = 6
 
-export const GUARD_WIDTH_MIN = 2
+/**
+ * 兜底柱宽度。**下限 0**：0 = 这条边不需要补偿，那条柱不画（ADR-003 §2.4.2）。
+ * 不是"0 像素宽的柱"——`buildColumns` 会直接把它滤掉，否则会留下一个占位却点不到的 DOM 节点。
+ */
+export const GUARD_WIDTH_MIN = 0
 export const GUARD_WIDTH_MAX = 12
 
 /** 改全局缩放。窗口物理尺寸会跟着变，宿主重设矩形后广播 `ui:metrics-changed`。 */
