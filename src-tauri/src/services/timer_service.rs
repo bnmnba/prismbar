@@ -29,15 +29,23 @@ impl TimerService {
         }
     }
 
-    /// 从磁盘恢复。`remaining_seconds` 按当前时间重算一次，不用存档里那个派生值。
+    /// 从磁盘恢复。存档里只有时刻，所以**没有派生值需要重算**——这正是那条约束的收益。
+    ///
+    /// 唯一要做的是校验自洽性：`running` 缺 `deadline_at`、`paused` 缺 `paused_at` 的存档
+    /// 无法还原，回 `idle` 而不是猜一个剩余秒数（猜 0 会立刻被判到点，伪造一条完成记录）。
     pub fn restore(state: TimerState, today: TodayRounds, clock: Clock) -> Self {
+        let state = if state.is_coherent() {
+            state
+        } else {
+            eprintln!("[prismbar] timer.state 不自洽（缺时刻），已回 idle：{state:?}");
+            TimerState::default()
+        };
+
         let mut service = Self {
             state,
             today,
             clock,
         };
-        let remaining = service.remaining_now();
-        service.state.remaining_seconds = remaining;
         service.roll_today();
         service
     }
@@ -51,12 +59,15 @@ impl TimerService {
     }
 
     /// 出口视图：三个派生量在这里算完，前端只渲染（AGENTS 铁律 9）。
+    ///
+    /// 剩余秒数不是存下来的，而是三个时刻与 `now` 的关系：
+    /// `idle` 是整段未动，`running` 算到此刻，`paused` 算到冻结那一刻。
     pub fn view(&self, config: &TimerConfig) -> TimerView {
         let total = duration_of(config, self.state.phase);
         let remaining = match self.state.status {
             // 没开始：整段都还在
             Status::Idle => total,
-            Status::Paused => self.state.remaining_seconds.min(total),
+            Status::Paused => self.frozen_remaining(total),
             Status::Running => self.state.deadline_at.map_or(0, |deadline| {
                 (deadline - self.clock.now()).clamp(0, total as i64) as u32
             }),
@@ -94,24 +105,36 @@ impl TimerService {
         self.state.started_at = Some(now);
         self.state.deadline_at = Some(now + total as i64);
         self.state.paused_at = None;
-        self.state.remaining_seconds = total;
     }
 
+    /// 暂停：只记"在哪一刻冻住的"，不动 `deadline_at`。
+    ///
+    /// 不把剩余秒数抄下来，是因为那一刻的剩余本来就是 `deadline_at - paused_at`，
+    /// 抄一遍就多了一份要维护的真相。
     pub fn pause(&mut self) {
         if self.state.status != Status::Running {
             return;
         }
-        self.state.remaining_seconds = self.remaining_now();
-        self.state.paused_at = Some(self.clock.now());
+        let Some(deadline) = self.state.deadline_at else {
+            return;
+        };
+        let now = self.clock.now();
+        // 时钟异常（now 越过 deadline）时把冻结时刻钉在 deadline 上，剩余正好是 0
+        self.state.paused_at = Some(now.min(deadline));
         self.state.status = Status::Paused;
     }
 
+    /// 继续：把冻结的这段时长补回 `deadline_at`，于是承诺仍然是原来那一段长度。
     pub fn resume(&mut self) {
         if self.state.status != Status::Paused {
             return;
         }
-        let remaining = self.state.remaining_seconds;
-        self.state.deadline_at = Some(self.clock.now() + remaining as i64);
+        let (Some(deadline), Some(paused_at)) = (self.state.deadline_at, self.state.paused_at)
+        else {
+            return;
+        };
+        let frozen = self.clock.now().saturating_sub(paused_at);
+        self.state.deadline_at = Some(deadline.saturating_add(frozen));
         self.state.paused_at = None;
         self.state.status = Status::Running;
     }
@@ -131,7 +154,6 @@ impl TimerService {
 
     pub fn reset(&mut self) {
         self.state = TimerState::default();
-        self.state.remaining_seconds = 0;
     }
 
     /// 到点则切换阶段，返回是否真的切换了。由 1Hz 调度线程调用；幂等。
@@ -149,14 +171,16 @@ impl TimerService {
         true
     }
 
-    /// 运行中剩余秒数；`idle` 时返回 0（调用方要"整段都还在"应该看 `view`）。
-    fn remaining_now(&self) -> u32 {
-        match self.state.status {
-            Status::Running => self.state.deadline_at.map_or(0, |deadline| {
-                (deadline - self.clock.now()).max(0) as u32
-            }),
-            Status::Paused => self.state.remaining_seconds,
-            Status::Idle => 0,
+    /// 冻结态的剩余秒数 = `deadline_at - paused_at`，两个时刻之差，不读任何存下来的秒数。
+    ///
+    /// 缺时刻时返回 0：这种存档在 `restore` 就被判为不自洽回 `idle` 了，
+    /// 走到这里只可能是内存态被手工改坏。
+    fn frozen_remaining(&self, total: u32) -> u32 {
+        match (self.state.deadline_at, self.state.paused_at) {
+            (Some(deadline), Some(paused_at)) => {
+                deadline.saturating_sub(paused_at).clamp(0, total as i64) as u32
+            }
+            _ => 0,
         }
     }
 
@@ -199,7 +223,6 @@ impl TimerService {
         let total = duration_of(config, next);
         self.state.phase = next;
         self.state.paused_at = None;
-        self.state.remaining_seconds = total;
 
         if autostart {
             self.state.status = Status::Running;
@@ -270,22 +293,60 @@ mod tests {
     }
 
     #[test]
-    fn pause_freezes_remaining_and_resume_recomputes_deadline() {
+    fn pause_freezes_by_moment_and_resume_shifts_deadline() {
         let mut service = service_at(1_000);
         service.start(&config());
         service.clock.advance(600);
 
         service.pause();
-        assert_eq!(service.view(&config()).status, Status::Paused);
-        assert_eq!(service.view(&config()).remaining_seconds, 900);
+        let paused = service.view(&config());
+        assert_eq!(paused.status, Status::Paused);
+        assert_eq!(paused.remaining_seconds, 900);
+        // 暂停不写剩余秒数，只钉一个时刻：承诺（deadline）原封不动
+        assert_eq!(paused.deadline_at, Some(2_500));
+        assert_eq!(paused.paused_at, Some(1_600));
 
         // 暂停期间时间继续流走，remaining 不能变
         service.clock.advance(300);
         assert_eq!(service.view(&config()).remaining_seconds, 900);
 
         service.resume();
+        // 继续 = 把冻结的 300 秒补回 deadline，承诺长度仍是原来那 900 秒
+        assert_eq!(service.view(&config()).deadline_at, Some(2_800));
         service.clock.advance(100);
         assert_eq!(service.view(&config()).remaining_seconds, 800);
+    }
+
+    #[test]
+    fn paused_state_survives_restart_without_storing_seconds() {
+        // 存档里只有时刻；重启后剩余仍要算得出来，且与暂停当时一致
+        let mut service = service_at(1_000);
+        service.start(&config());
+        service.clock.advance(600);
+        service.pause();
+
+        let state = service.state();
+        let restored = TimerService::restore(state, TodayRounds::default(), Clock::from_anchor(9_999));
+        assert_eq!(restored.view(&config()).status, Status::Paused);
+        // 900 秒是两个时刻之差，与重启时刻无关
+        assert_eq!(restored.view(&config()).remaining_seconds, 900);
+    }
+
+    #[test]
+    fn incoherent_state_falls_back_to_idle() {
+        // 暂停却没有 paused_at：无法还原剩余，也不能猜 0（会立刻被判到点，伪造一条完成记录）
+        let broken = TimerState {
+            status: Status::Paused,
+            deadline_at: Some(2_500),
+            paused_at: None,
+            ..TimerState::default()
+        };
+        let service = TimerService::restore(broken, TodayRounds::default(), Clock::from_anchor(1_000));
+
+        let view = service.view(&config());
+        assert_eq!(view.status, Status::Idle);
+        assert_eq!(view.completed_focus_rounds, 0);
+        assert_eq!(view.remaining_seconds, 1500);
     }
 
     #[test]

@@ -22,7 +22,7 @@ import {
   startTimer,
   stopTimer,
 } from '../services/timerService'
-import type { TimerState } from '../services/timerService'
+import type { TimerView } from '../services/timerService'
 import { closePanel, takePanelRequest } from '../services/panelService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
@@ -52,7 +52,7 @@ const autostart = ref<AutostartState>({ enabled: false, available: false })
 const version = ref('—')
 const busy = ref(false)
 /** 计时状态：Rust 是唯一权威，这里只做最后一次快照（ADR-004 §7）。 */
-const timer = ref<TimerState | null>(null)
+const timer = ref<TimerView | null>(null)
 
 const unlisteners: UnlistenFn[] = []
 
@@ -435,10 +435,10 @@ onMounted(async () => {
   }
 
   unlisteners.push(
-    await listen<TimerState>(TIMER_STATE_CHANGED, (event) => {
+    await listen<TimerView>(TIMER_STATE_CHANGED, (event) => {
       timer.value = event.payload
     }),
-    await listen<TimerState>(TIMER_TICK, (event) => {
+    await listen<TimerView>(TIMER_TICK, (event) => {
       timer.value = event.payload
     }),
   )

@@ -9,7 +9,7 @@ import {
   UI_SCALE_STEP,
 } from '../../services/uiService'
 import { getTimerConfig, updateTimerConfig } from '../../services/timerService'
-import type { ConfigValues, TimerState } from '../../services/timerService'
+import type { ConfigValues, TimerView } from '../../services/timerService'
 import { clampColumns, idleSpec } from './barSpec'
 
 /**
@@ -198,7 +198,7 @@ export const TAB_MODULES: ModuleEntry[] = MODULES.filter((module) => module.tab)
 export function buildColumns(
   modules: ModuleEntry[],
   guardWidth: number,
-  timer: TimerState | null = null,
+  timer: TimerView | null = null,
 ): BarColumn[] {
   const content = modules
     .filter((module) => module.bar.renders && module.bar.pin !== 'last')
@@ -218,7 +218,7 @@ export function buildColumns(
  * （AGENTS 铁律 17）。将来第二个计时类模块接进来，改清单即可，不必动宿主。
  * `source: 'static'` 的柱用模块自己声明的那份 spec（比如兜底柱恒满格）。
  */
-function runtimeSpec(module: ModuleEntry, timer: TimerState | null): BarSpec {
+function runtimeSpec(module: ModuleEntry, timer: TimerView | null): BarSpec {
   if (module.bar.source !== 'timer' || timer === null) return module.spec
 
   return {

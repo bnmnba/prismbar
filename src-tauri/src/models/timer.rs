@@ -37,8 +37,14 @@ pub enum Status {
     Paused,
 }
 
-/// 运行态。**只有这里存的才是权威**：`remaining_seconds` 在 `running` 时是派生值，
-/// 每次出口按 `deadline_at - now` 重算，不落盘（落盘的是 `deadline_at`，ADR-004 §2 / §3）。
+/// 运行态。**落盘的每一个字段都是时刻、计数或 id，没有一个会随时间流逝而变化**（ADR-004 §2）。
+///
+/// 这条约束是硬的：剩余秒数、已过秒数、百分比全部由时刻派生，从不落盘。落盘一个
+/// `remainingSeconds` 等于把"某一瞬间的真相"变成第二条真相——它会随时间变旧，
+/// 恢复时又必须重算一遍把它纠正回来，中间的每一步都是可能出错的手工同步。
+///
+/// 暂停也只用时刻表达：`deadline_at` 仍是原来的承诺，`paused_at` 说明它在哪一刻被冻结。
+/// 剩余 = `deadline_at - paused_at`；继续 = 把冻结的这段时长补回 `deadline_at`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimerState {
@@ -46,12 +52,11 @@ pub struct TimerState {
     pub phase: Phase,
     /// UTC 秒；本次阶段开始的时刻。`idle` 时为 `None`。
     pub started_at: Option<i64>,
-    /// UTC 秒；`running` 时必填，是唯一的时间承诺。
+    /// UTC 秒；本阶段的到期时刻，是唯一的时间承诺。`idle` 时为 `None`。
     pub deadline_at: Option<i64>,
+    /// UTC 秒；`paused` 时是冻结那一刻，其余为 `None`。
     pub paused_at: Option<i64>,
-    /// `paused` 时它是权威值；`running` 时由 `deadline_at` 算出。
-    pub remaining_seconds: u32,
-    /// 只统计**完整走完**的 focus（ADR-004 §3）。
+    /// 只统计**完整走完**的 focus（ADR-004 §3）。单调递增的计数，不随时间变化。
     pub completed_focus_rounds: u32,
     pub current_session_id: Option<String>,
 }
@@ -64,9 +69,22 @@ impl Default for TimerState {
             started_at: None,
             deadline_at: None,
             paused_at: None,
-            remaining_seconds: 0,
             completed_focus_rounds: 0,
             current_session_id: None,
+        }
+    }
+}
+
+impl TimerState {
+    /// 存档是否自洽到可以恢复。不自洽就回 `idle`——宁可少一次恢复，不可伪造一条记录（ADR-004 §9）。
+    ///
+    /// 删掉 `remaining_seconds` 之后，`paused` 态的剩余完全由两个时刻决定；
+    /// 缺任何一个都无法还原，此时若"猜一个 0"会立刻被判到点，凭空多出一条完成记录。
+    pub fn is_coherent(&self) -> bool {
+        match self.status {
+            Status::Idle => true,
+            Status::Running => self.deadline_at.is_some(),
+            Status::Paused => self.deadline_at.is_some() && self.paused_at.is_some(),
         }
     }
 }
@@ -251,5 +269,69 @@ mod tests {
         assert_eq!(config.focus_seconds, 1800);
         assert_eq!(config.short_break_seconds, SHORT_BREAK_SECONDS_DEFAULT);
         assert_eq!(config.eye_reminder_every_rounds, EYE_REMINDER_ROUNDS_DEFAULT);
+    }
+
+    #[test]
+    fn persisted_state_holds_only_moments_and_counts() {
+        // 落盘结构里不能出现任何"随时间流逝而变化"的值。剩余秒数是其中最容易被写进去的，
+        // 一旦落盘，恢复时就必须再重算一遍把它纠正回来——两条真相，迟早对不上。
+        let state = TimerState {
+            status: Status::Paused,
+            phase: Phase::Focus,
+            started_at: Some(1_000),
+            deadline_at: Some(2_500),
+            paused_at: Some(1_600),
+            completed_focus_rounds: 3,
+            current_session_id: Some("s1".to_string()),
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        let object = json.as_object().unwrap();
+
+        for forbidden in ["remainingSeconds", "elapsedSeconds", "totalSeconds", "fill"] {
+            assert!(
+                !object.contains_key(forbidden),
+                "落盘状态里不该有派生值 {forbidden}：{json}"
+            );
+        }
+        // 剩下的每个字段都必须能解释成"某一刻"、"计数"或"id"
+        let mut keys: Vec<String> = object.keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "completedFocusRounds",
+                "currentSessionId",
+                "deadlineAt",
+                "pausedAt",
+                "phase",
+                "startedAt",
+                "status",
+            ]
+        );
+    }
+
+    #[test]
+    fn coherence_requires_the_moments_each_status_needs() {
+        assert!(TimerState::default().is_coherent());
+        assert!(!TimerState {
+            status: Status::Running,
+            deadline_at: None,
+            ..TimerState::default()
+        }
+        .is_coherent());
+        assert!(TimerState {
+            status: Status::Running,
+            deadline_at: Some(2_500),
+            ..TimerState::default()
+        }
+        .is_coherent());
+        // 暂停缺 `paused_at` 时剩余无从还原
+        assert!(!TimerState {
+            status: Status::Paused,
+            deadline_at: Some(2_500),
+            paused_at: None,
+            ..TimerState::default()
+        }
+        .is_coherent());
     }
 }

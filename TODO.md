@@ -9,8 +9,8 @@
 |---|---|
 | 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**49 passed**）均通过（2026-11-22 20:05） |
-| 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**53 passed**）均通过（2026-11-22 20:50） |
+| 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
 
@@ -51,7 +51,7 @@
 - **七个命令**：`timer_get_state` / `start` / `pause` / `resume` / `stop` / `skip` / `reset`，全部返回同一份 `TimerView`（状态 + 四个派生量：`totalSeconds` / `elapsedSeconds` / `fill` / `todayRounds`）。派生量在 Rust 出口算，前端不自己推（ADR-004 §7、ADR-006 §3.2）。
 - **时间只有一处来源**：`Clock` 锚一对 `(Instant, unix 秒)`，之后全用单调时钟增量推算。用户改系统时间不会让计时跳变（ADR-004 §5）。
 - **1Hz 调度**：`lib.rs` 起一条 `sleep(1s)` 线程调 `scheduler_tick`，只在 `running` 时推进；到点切换阶段后落盘 + 发 `timer:state-changed` + `timer:phase-changed`，否则只发 `timer:tick`。空闲阻塞在 sleep，零 CPU。
-- **落盘只写权威字段**：`timer.state`（status/phase/startedAt/deadlineAt/pausedAt/remainingSeconds/completedFocusRounds）+ `timer.today`（本地日期 + 今日数）。运行期间不每秒写盘——`deadlineAt` 已经落过，重启能接上。
+- **落盘只有时刻**：`timer.state`（status/phase/startedAt/deadlineAt/pausedAt/completedFocusRounds）**没有 `remainingSeconds`**——剩余 = `deadlineAt - now`（运行态）或 `deadlineAt - pausedAt`（暂停态），现算不落盘（ADR-004 §2.1）。暂停只钉 `pausedAt`、不动 `deadlineAt`；继续把冻结时长补回 `deadlineAt`。`restore` 因此不用纠正任何派生值，只校验自洽（缺时刻 → 回 idle，不许猜 0）。另一个键是 `timer.today`（本地日期 + 今日数），**建库后要删**，改由 `focus_sessions` 统计（ADR-007 §3）。
 - **`finish_phase` 的 `was_idle` 判断**：`skip` 在 idle 时只翻阶段、不趁机开跑。漏了这条，用户点"跳过"会突然开始计时。
 - **运行页**（`PanelView`）：阶段 / 自 / 已过（含百分比两位小数）/ 今日，四个 `dt-dd` 竖排；底部按状态给 开始 / 暂停·继续 / 结束。数据来自 `timer_get_state` + 两个事件。
 - **柱体**：`bar.source: 'timer'` 的模块在 `runtimeSpec` 里被运行时数据覆盖（fill / phase / paused），宿主只认 `source` 不认 id；`refreshColumns` 与 `syncLayout` 分开，1Hz 刷新不重设窗口几何。

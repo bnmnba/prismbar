@@ -3,19 +3,26 @@ import { invoke } from '@tauri-apps/api/core'
 /**
  * 计时状态（ADR-004 §2）。前端**只渲染这里的值**，不缓 `deadlineAt` 做倒计时，
  * 也不自己算 `elapsed / total`——三个派生量由 Rust 在出口算好（§7）。
+ *
+ * 注意它与**落盘**的 `TimerState` 不是同一个结构：落盘只有时刻 / 计数 / id，
+ * 没有一个会随时间变化的值；这里多出来的 `totalSeconds` / `elapsedSeconds` /
+ * `remainingSeconds` / `fill` 全部是出口现算的派生量，不写盘。
  */
 export type TimerPhase = 'focus' | 'short_break' | 'long_break'
 export type TimerStatus = 'idle' | 'running' | 'paused'
 
-export interface TimerState {
+export interface TimerView {
   status: TimerStatus
   phase: TimerPhase
   /** UTC 秒；本阶段开始的时刻，`idle` 时为 null */
   startedAt: number | null
+  /** UTC 秒；本阶段到期的时刻，是唯一的时间承诺 */
   deadlineAt: number | null
+  /** UTC 秒；暂停冻结的那一刻，其余为 null */
   pausedAt: number | null
   /** 本轮累计完整走完的专注数 */
   completedFocusRounds: number
+  /** 以下四项是派生量：Rust 出口现算，前端不得自己推 */
   totalSeconds: number
   elapsedSeconds: number
   remainingSeconds: number
@@ -38,14 +45,14 @@ export const getTimerConfig = () => invoke<ConfigValues>('timer_get_config')
 export const updateTimerConfig = (config: ConfigValues) =>
   invoke<ConfigValues>('timer_update_config', { config })
 
-export const getTimerState = () => invoke<TimerState>('timer_get_state')
+export const getTimerState = () => invoke<TimerView>('timer_get_state')
 
-export const startTimer = () => invoke<TimerState>('timer_start')
-export const pauseTimer = () => invoke<TimerState>('timer_pause')
-export const resumeTimer = () => invoke<TimerState>('timer_resume')
-export const stopTimer = () => invoke<TimerState>('timer_stop')
-export const skipTimer = () => invoke<TimerState>('timer_skip')
-export const resetTimer = () => invoke<TimerState>('timer_reset')
+export const startTimer = () => invoke<TimerView>('timer_start')
+export const pauseTimer = () => invoke<TimerView>('timer_pause')
+export const resumeTimer = () => invoke<TimerView>('timer_resume')
+export const stopTimer = () => invoke<TimerView>('timer_stop')
+export const skipTimer = () => invoke<TimerView>('timer_skip')
+export const resetTimer = () => invoke<TimerView>('timer_reset')
 
 /** 阶段的中文名。术语以 GLOSSARY §2 为准（短休 / 长休，不是"短休息"）。 */
 export const PHASE_LABEL: Record<TimerPhase, string> = {

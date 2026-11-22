@@ -12,7 +12,7 @@ import {
   TIMER_STATE_CHANGED,
   TIMER_TICK,
 } from '../services/timerService'
-import type { TimerState } from '../services/timerService'
+import type { TimerView } from '../services/timerService'
 import { applyScale, getMetrics } from '../services/uiService'
 import { getAnchor, setLayout } from '../services/windowService'
 import type { UiMetrics } from '../services/uiService'
@@ -32,7 +32,7 @@ const metrics = ref<UiMetrics>(DEFAULT_METRICS)
 const columns = ref<BarColumn[]>(buildColumns(MODULES, DEFAULT_METRICS.guardWidth))
 const offline = ref(false)
 /** 柱体要画的运行时数据：进度、阶段、暂停。Rust 是唯一来源（ADR-004 §7）。 */
-const timerState = ref<TimerState | null>(null)
+const timerState = ref<TimerView | null>(null)
 
 const edge = ref<BarEdge>('right')
 
@@ -145,15 +145,15 @@ onMounted(async () => {
   await syncLayout()
 
   // 计时数据只影响柱体颜色与高度，不改变窗口厚度：走 refreshColumns，不重报布局
-  const applyTimer = (state: TimerState) => {
+  const applyTimer = (state: TimerView) => {
     timerState.value = state
     refreshColumns()
   }
 
   unlisteners.push(
-    await listen<TimerState>(TIMER_STATE_CHANGED, (event) => applyTimer(event.payload)),
-    await listen<TimerState>(TIMER_TICK, (event) => applyTimer(event.payload)),
-    await listen<TimerState>(TIMER_PHASE_CHANGED, (event) => applyTimer(event.payload)),
+    await listen<TimerView>(TIMER_STATE_CHANGED, (event) => applyTimer(event.payload)),
+    await listen<TimerView>(TIMER_TICK, (event) => applyTimer(event.payload)),
+    await listen<TimerView>(TIMER_PHASE_CHANGED, (event) => applyTimer(event.payload)),
   )
 
   // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排

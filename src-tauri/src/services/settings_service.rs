@@ -224,8 +224,8 @@ impl SettingsStore {
 
     /// 读运行态。解析失败就回 `idle`——宁可丢一次恢复，不可让应用起不来（ADR-004 §9）。
     ///
-    /// 存进来的 `remainingSeconds` 是派生值，恢复时会被 `TimerService::restore` 按
-    /// `deadlineAt` 重算，这里不做归一化。
+    /// 存进去的只有时刻、计数与 id（ADR-004 §2），所以这里没有派生值要纠正；
+    /// 剩余秒数由 `TimerService::view` 每次按 `deadlineAt - now` 现算。
     pub fn timer_state(&self) -> TimerState {
         let Some(value) = self.values.get(TIMER_STATE_KEY) else {
             return TimerState::default();
