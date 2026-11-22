@@ -1,62 +1,33 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useBar } from '../../composables/useBar'
+import { computed } from 'vue'
+import { toneOf } from '../../modules/host/barSpec'
 import { beginDrag } from '../../services/windowService'
+import { isVertical as isVerticalEdge } from '../../types/anchor'
 import type { BarEdge } from '../../types/anchor'
-import type { BarSpec } from '../../types/bar'
+import type { BarColumn } from '../../types/bar'
 
 const props = defineProps<{
-  spec: BarSpec
+  columns: BarColumn[]
   edge: BarEdge
-  thickness: number
-  padAlong: number
-  showLabel: boolean
+  offline?: boolean
 }>()
 
-const emit = defineEmits<{ primary: []; secondary: [] }>()
+const emit = defineEmits<{ open: [module: string]; toggle: [module: string] }>()
 
-const root = ref<HTMLElement | null>(null)
+const vertical = computed(() => isVerticalEdge(props.edge))
 
-/** spec → 视图数据只在这一处转换（composable），组件不重复算。 */
-const { fill, minutes, phase, paused } = useBar(() => props.spec)
-
-const isVertical = computed(() => props.edge === 'left' || props.edge === 'right')
-
-/** ADR-003 §2.1：capH = max(8, round(thickness * 0.8))，thickness 14 → 11。 */
-const capHeight = computed(() => Math.max(8, Math.round(props.thickness * 0.8)))
-
-/** 填充色键：暂停优先，其次是"未占柱"的灰块。 */
-const tone = computed(() => {
-  if (paused.value) return 'paused'
-  return props.spec.fill.color === 'idle' ? 'idle' : phase.value
-})
-
-const style = computed(() => ({
-  '--thickness': `${props.thickness}px`,
-  '--pad-along': `${props.padAlong}px`,
-  '--cap-h': `${capHeight.value}px`,
-  '--fill': String(fill.value),
-}))
-
-/**
- * 次区 = 末端三角 + 向外的 padAlong。
- * 三角可见面积只有 14×11，热区必须靠这段本来就是留白的空间托住（ADR-003 §2.2）。
- */
-function isSecondaryZone(event: PointerEvent): boolean {
-  const box = root.value?.getBoundingClientRect()
-  if (!box) return false
-
-  const along = isVertical.value ? event.clientY - box.top : event.clientX - box.left
-  const total = isVertical.value ? box.height : box.width
-
-  return along >= total - (capHeight.value + props.padAlong)
-}
-
-/** 松手时位移超过这个距离就算拖动而不是点击（与 Rust 侧的阈值同一个口径）。 */
+/** 松手时位移超过这个距离就算拖动而不是点击（与 Rust 侧阈值同一个口径）。 */
 const DRAG_THRESHOLD = 3
 
 let origin: { x: number; y: number } | null = null
 let pointerId: number | null = null
+
+/** 点到刻度上时没有归属，回落到第一条柱：整条边条都算入口。 */
+function moduleAt(event: MouseEvent): string | null {
+  const target = event.target as HTMLElement | null
+  const column = target?.closest<HTMLElement>('[data-module]')
+  return column?.dataset.module ?? props.columns[0]?.spec.module ?? null
+}
 
 /**
  * 按下即把拖动交给 Rust：它起线程跟着系统光标搬窗口，松手后自己吸附并广播锚点。
@@ -81,8 +52,8 @@ function onPointerUp(event: PointerEvent) {
   // 这一次是拖动，点击语义不触发
   if (Math.hypot(dx, dy) > DRAG_THRESHOLD) return
 
-  if (isSecondaryZone(event)) emit('secondary')
-  else emit('primary')
+  const module = moduleAt(event)
+  if (module !== null && module !== '') emit('open', module)
 }
 
 function onPointerCancel() {
@@ -90,43 +61,59 @@ function onPointerCancel() {
   pointerId = null
 }
 
-/** 右键菜单在 M1.5 接（ADR-006 没有对应命令之前不做空壳）。这里只挡掉 WebView 的默认菜单。 */
+/** 右键 = 该模块的「切换运行态」，直接执行、不弹菜单（ADR-003 §2.3）。 */
 function onContextMenu(event: MouseEvent) {
   event.preventDefault()
+
+  const module = moduleAt(event)
+  if (module !== null && module !== '') emit('toggle', module)
 }
 </script>
 
 <template>
   <div
-    ref="root"
-    class="bar-root"
-    :class="[isVertical ? 'is-vertical' : 'is-horizontal', `is-${edge}`]"
-    :style="style"
+    class="rail"
+    :class="[vertical ? 'is-vertical' : 'is-horizontal', `is-${edge}`, { 'is-offline': offline }]"
     @pointerdown="onPointerDown"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
     @contextmenu="onContextMenu"
   >
-    <div class="bar">
-      <div class="cap cap-start" />
-      <div class="track">
-        <div class="fill" :data-phase="tone" />
+    <!-- 起点刻度（竖向在下 / 横向在左），DOM 里永远是第一个 -->
+    <div class="tick" />
+
+    <div class="columns">
+      <div
+        v-for="column in columns"
+        :key="column.spec.module"
+        class="column"
+        :data-module="column.spec.module"
+        :data-tone="toneOf(column.spec)"
+        :style="{
+          '--column-width': String(column.width),
+          '--fill': String(column.spec.fill.value),
+        }"
+      >
+        <div class="fill" />
         <div
-          v-for="(layer, index) in spec.layers"
+          v-for="(layer, index) in column.spec.layers"
           :key="index"
           class="strip"
-          :data-side="layer.side"
-          :style="{ '--strip-width': `${layer.width ?? 3}px`, '--strip-value': String(layer.value) }"
+          :style="{
+            '--strip-width': String(layer.width ?? 1),
+            '--strip-value': String(layer.value),
+          }"
         />
-        <span v-if="showLabel && minutes !== null" class="label">{{ minutes }}</span>
       </div>
-      <div class="cap cap-end" />
     </div>
+
+    <!-- 终点刻度（竖向在上 / 横向在右） -->
+    <div class="tick" />
   </div>
 </template>
 
 <style scoped>
-.bar-root {
+.rail {
   position: fixed;
   inset: 0;
   display: flex;
@@ -136,89 +123,68 @@ function onContextMenu(event: MouseEvent) {
   -webkit-user-select: none;
 }
 
-/* 竖向：柱子贴左/右，沿 Y 生长；两端 padAlong 是热区，不是装饰 */
+.rail.is-offline {
+  box-shadow: inset 0 0 0 calc(1 * var(--vpx)) var(--alert);
+}
+
+/*
+ * 竖向用 column-reverse：DOM 里第一个 tick 是起点，落到屏幕下方；
+ * 横向用 row：起点在左。两个方向的「进度从 0 长到满」都不需要额外分支。
+ */
 .is-vertical {
-  flex-direction: column;
-  padding-block: var(--pad-along);
-}
-
-.is-vertical.is-right {
-  align-items: flex-end;
-}
-
-.is-vertical.is-left {
-  align-items: flex-start;
+  flex-direction: column-reverse;
 }
 
 .is-horizontal {
   flex-direction: row;
-  padding-inline: var(--pad-along);
 }
 
-.is-horizontal.is-top {
-  align-items: flex-start;
+/* 起点 / 终点刻度：2 vpx 的低亮度实心块，跨满整条边条的厚度 */
+.is-vertical .tick {
+  flex: 0 0 calc(2 * var(--vpx));
+  width: 100%;
+  background: var(--tick-fill);
 }
 
-.is-horizontal.is-bottom {
-  align-items: flex-end;
+.is-horizontal .tick {
+  flex: 0 0 calc(2 * var(--vpx));
+  height: 100%;
+  background: var(--tick-fill);
 }
 
-.bar {
-  position: relative;
+.columns {
   display: flex;
   flex: 1 1 auto;
+  gap: calc(2 * var(--vpx));
   min-width: 0;
   min-height: 0;
-  filter: drop-shadow(0 0 6px rgb(0 0 0 / 0.35));
 }
 
-.is-vertical .bar {
-  flex-direction: column;
-  width: var(--thickness);
-}
-
-.is-horizontal .bar {
+.is-vertical .columns {
   flex-direction: row;
-  height: var(--thickness);
 }
 
-/* 三角端头：形为热区，不再承载阶段（ADR-003 §2.5） */
-.cap {
-  flex: 0 0 var(--cap-h);
-  background: var(--cap-fill);
+.is-horizontal .columns {
+  flex-direction: column;
 }
 
-.is-vertical .cap-start {
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-
-.is-vertical .cap-end {
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-}
-
-.is-horizontal .cap-start {
-  clip-path: polygon(0 0, 100% 50%, 0 100%);
-}
-
-.is-horizontal .cap-end {
-  clip-path: polygon(100% 0, 0 50%, 100% 100%);
-}
-
-.bar-root:hover .cap {
-  background: var(--cap-fill-hover);
-}
-
-.track {
+/* 一条柱：宽度是「垂直于边」的那一维，由模块声明（ADR-011 §2.3） */
+.column {
   position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
+  flex: 0 0 calc(var(--column-width) * var(--vpx));
   overflow: hidden;
   background: var(--track-fill);
-  box-shadow: inset 0 0 0 1px var(--track-edge);
 }
 
-/* 柱高 = 已过比例：只动 transform，不触发布局（ADR-001 §3 R3） */
+.is-vertical .column {
+  height: 100%;
+}
+
+.is-horizontal .column {
+  width: 100%;
+}
+
+/* 填充长 = 已过比例：只动 transform，不触发布局（ADR-001 §3 R3） */
 .fill {
   position: absolute;
   inset: 0;
@@ -233,97 +199,70 @@ function onContextMenu(event: MouseEvent) {
   transform-origin: left;
 }
 
-.fill[data-phase='focus'] {
+.column[data-tone='focus'] .fill {
   background: var(--phase-focus);
 }
 
-.fill[data-phase='short_break'] {
+.column[data-tone='short_break'] .fill {
   background: var(--phase-short-break);
 }
 
-.fill[data-phase='long_break'] {
+.column[data-tone='long_break'] .fill {
   background: var(--phase-long-break);
 }
 
-/* 暂停：降饱和 + 虚线断口，不做闪烁（ADR-003 §2.7） */
-.fill[data-phase='paused'] {
-  background: repeating-linear-gradient(
-    180deg,
-    var(--phase-paused) 0 6px,
-    transparent 6px 10px
-  );
+/* 暂停：降饱和。3 vpx 宽画不出虚线断口，故只做褪色（ADR-003 §2.7） */
+.column[data-tone='paused'] .fill {
+  background: var(--phase-paused);
+  filter: saturate(0.2) brightness(0.9);
 }
 
-.fill[data-phase='idle'] {
+.column[data-tone='idle'] .fill {
   background: var(--phase-idle);
 }
 
-/* 模块装饰层：只有声明式 edge-strip，宿主绘制（ADR-003 §2.3） */
+.column:hover {
+  filter: brightness(1.2);
+}
+
+/* 模块装饰层：柱内一条更细的分段，贴屏幕内侧，宿主绘制（ADR-003 §2.5） */
 .strip {
   position: absolute;
-  bottom: 0;
-  height: 100%;
-  width: var(--strip-width);
   transform: scaleY(var(--strip-value));
   transform-origin: bottom;
   background: var(--strip-fill);
   pointer-events: none;
 }
 
-.is-vertical.is-right .strip[data-side='in'] {
+.is-vertical .strip {
+  top: 0;
+  bottom: auto;
+  height: 100%;
+  width: calc(var(--strip-width) * var(--vpx));
+  transform-origin: bottom;
+}
+
+.is-right .strip {
   left: 0;
 }
 
-.is-vertical.is-right .strip[data-side='out'] {
+.is-left .strip {
   right: 0;
-}
-
-.is-vertical.is-left .strip[data-side='in'] {
-  right: 0;
-}
-
-.is-vertical.is-left .strip[data-side='out'] {
-  left: 0;
 }
 
 .is-horizontal .strip {
   left: 0;
   width: 100%;
-  height: var(--strip-width);
+  height: calc(var(--strip-width) * var(--vpx));
   transform: scaleX(var(--strip-value));
   transform-origin: left;
 }
 
-.is-horizontal .strip[data-side='in'] {
-  top: 0;
-}
-
-.is-horizontal .strip[data-side='out'] {
+.is-top .strip {
   bottom: 0;
 }
 
-/* 剩余分钟：贴在柱体起点（下端）而不是移动的填充顶端，
-   免得数字每 tick 跟着边界跳，也保证永远落在有颜色的填充上（深色字才读得出来）。 */
-.label {
-  position: absolute;
-  left: 50%;
-  translate: -50% 0;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  font: var(--font-bar);
-  color: var(--label-on-fill);
-  letter-spacing: 0;
-  pointer-events: none;
-}
-
-.is-vertical .label {
-  bottom: 4px;
-}
-
-.is-horizontal .label {
-  top: 50%;
-  translate: 0 -50%;
-  left: 4px;
-  writing-mode: horizontal-tb;
+.is-bottom .strip {
+  top: 0;
 }
 </style>

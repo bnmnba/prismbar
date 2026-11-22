@@ -5,6 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const ANCHOR_KEY: &str = "window.anchor";
+const UI_SCALE_KEY: &str = "ui.scale";
+
+/// 虚拟像素的全局缩放（ADR-011 §2.2）。
+pub const UI_SCALE_DEFAULT: f64 = 1.0;
+pub const UI_SCALE_MIN: f64 = 0.6;
+pub const UI_SCALE_MAX: f64 = 3.0;
 
 /// 最小的键值配置存储。
 ///
@@ -49,6 +55,18 @@ impl SettingsStore {
         let value = serde_json::to_value(anchor).map_err(|e| format!("锚点序列化失败：{e}"))?;
         self.values.insert(ANCHOR_KEY.to_string(), value);
         self.flush()
+    }
+
+    /// 虚拟像素的全局缩放（`ui.scale`）。缺失或非数值时回默认 1.0。
+    ///
+    /// 只读：写入要等设置页（M1.5）建好，那时再补 `set_ui_scale` 与 `ui_set_scale`。
+    pub fn ui_scale(&self) -> f64 {
+        self.values
+            .get(UI_SCALE_KEY)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(UI_SCALE_MIN, UI_SCALE_MAX))
+            .unwrap_or(UI_SCALE_DEFAULT)
     }
 
     /// 原子写：先写临时文件再改名，避免中途断电留下半个 JSON。

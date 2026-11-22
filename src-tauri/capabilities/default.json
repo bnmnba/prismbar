@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "彩虹柱柱窗口的最小权限集",
   "windows": ["bar"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
+  "permissions": ["core:default"]
 }

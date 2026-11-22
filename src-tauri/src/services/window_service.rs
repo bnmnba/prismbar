@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use tauri::WebviewWindow;
 
+use crate::models::anchor::Rect;
+
 /// 被接管的原窗口过程，只用来把不归我们处理的消息转回去。
 #[cfg(windows)]
 static PREVIOUS_WNDPROC: AtomicIsize = AtomicIsize::new(0);
@@ -32,7 +34,7 @@ unsafe extern "system" fn bar_wndproc(
     unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
 }
 
-/// 让柱窗口接收点击但不抢焦点：在编辑器里打字的人点一下柱，光标不该丢（ADR-001 铁律 11）。
+/// 让柱窗口接收点击但不抢焦点：在编辑器里打字的人点一下柱，光标不该丢。
 ///
 /// 走 `WM_MOUSEACTIVATE` 而不是 `WS_EX_NOACTIVATE`：后者会让 WebView2 的输入变得不可靠
 /// （悬停与系统级拖动都失效，窗口看着能点，实际半瘫）。
@@ -69,13 +71,94 @@ pub fn make_non_activating(_window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+/// 一次性改尺寸与位置，**且不激活窗口**。
+///
+/// 不用 Tauri 的 `set_size` + `set_position`：后者会把焦点抢走——实测拖动结束时
+/// 前台窗口会从编辑器变成柱窗口（ADR-003 §2.6）。
+#[cfg(windows)]
+pub fn set_rect_no_activate(window: &WebviewWindow, rect: Rect) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+    let hwnd: HWND = window
+        .hwnd()
+        .map_err(|e| format!("取窗口句柄失败：{e}"))?
+        .0;
+
+    // SAFETY: hwnd 是活窗口句柄；SWP_NOZORDER 保持现有置顶关系，SWP_NOACTIVATE 不抢焦点。
+    let ok = unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+
+    if ok == 0 {
+        return Err("设置窗口矩形失败".to_string());
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_rect_no_activate(window: &WebviewWindow, rect: Rect) -> Result<(), String> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+
+    window
+        .set_size(PhysicalSize::new(rect.width as u32, rect.height as u32))
+        .map_err(|e| format!("设置窗口尺寸失败：{e}"))?;
+    window
+        .set_position(PhysicalPosition::new(rect.x, rect.y))
+        .map_err(|e| format!("设置窗口位置失败：{e}"))
+}
+
+/// 所有显示器合起来的物理矩形：拖动的活动范围（V0.1 单屏，但不能被拖出屏幕）。
+pub fn workspace_bounds(window: &WebviewWindow) -> Option<Rect> {
+    let monitors = window.available_monitors().ok()?;
+    let mut iter = monitors.iter();
+
+    let first = iter.next()?;
+    let (mut left, mut top) = (first.position().x, first.position().y);
+    let (mut right, mut bottom) = (
+        first.position().x + first.size().width as i32,
+        first.position().y + first.size().height as i32,
+    );
+
+    for monitor in iter {
+        let pos = monitor.position();
+        let size = monitor.size();
+        left = left.min(pos.x);
+        top = top.min(pos.y);
+        right = right.max(pos.x + size.width as i32);
+        bottom = bottom.max(pos.y + size.height as i32);
+    }
+
+    Some(Rect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
 /// 拖动：跟着系统光标搬窗口，松手后调用 `on_released`（由调用方去吸附落盘）。
 ///
 /// 不用前端的 pointermove 驱动：柱窗口从不被激活，Chromium 在这种窗口里只会送来
 /// 点击，不送可靠的移动事件；而 `startDragging` 的模态移动循环同样依赖激活。
 /// 直接读光标位置是唯一在"永远不激活"的窗口上稳定成立的做法。
+///
+/// 每帧都 clamp 到活动范围：柱体不能被拖到屏幕外，否则用户再也点不到它（ADR-003 §2.7）。
 #[cfg(windows)]
-pub fn drag_window<F>(window: &WebviewWindow, on_released: F) -> Result<(), String>
+pub fn drag_window<F>(
+    window: &WebviewWindow,
+    bounds: Option<Rect>,
+    on_released: F,
+) -> Result<(), String>
 where
     F: FnOnce() -> Result<(), String>,
 {
@@ -109,6 +192,9 @@ where
     let origin_window = window
         .outer_position()
         .map_err(|e| format!("读取窗口位置失败：{e}"))?;
+    let size = window
+        .outer_size()
+        .map_err(|e| format!("读取窗口尺寸失败：{e}"))?;
 
     let hwnd: HWND = window
         .hwnd()
@@ -136,15 +222,30 @@ where
 
         moved = true;
 
-        // 用 SetWindowPos 而不是 Tauri 的 set_position：后者不带 SWP_NOACTIVATE，
-        // 拖完这一下会把柱窗口激活，前台应用的焦点就丢了（SWP_NOZORDER 保持现有置顶关系）。
+        let target_x = origin_window.x + dx;
+        let target_y = origin_window.y + dy;
+        let (x, y) = match bounds {
+            Some(bounds) => (
+                target_x.clamp(
+                    bounds.x,
+                    (bounds.x + bounds.width - size.width as i32).max(bounds.x),
+                ),
+                target_y.clamp(
+                    bounds.y,
+                    (bounds.y + bounds.height - size.height as i32).max(bounds.y),
+                ),
+            ),
+            None => (target_x, target_y),
+        };
+
+        // 用 SetWindowPos 而不是 Tauri 的 set_position：后者会激活窗口，前台应用就丢焦点了。
         // SAFETY: hwnd 是柱窗口的合法句柄，尺寸不变、只改位置。
         unsafe {
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
-                origin_window.x + dx,
-                origin_window.y + dy,
+                x,
+                y,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -171,7 +272,11 @@ fn left_button_down() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn drag_window<F>(_window: &WebviewWindow, _on_released: F) -> Result<(), String>
+pub fn drag_window<F>(
+    _window: &WebviewWindow,
+    _bounds: Option<Rect>,
+    _on_released: F,
+) -> Result<(), String>
 where
     F: FnOnce() -> Result<(), String>,
 {

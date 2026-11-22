@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { WindowAnchor } from '../types/anchor'
+import type { BarLayout } from '../types/layout'
 
 export const getAnchor = () => invoke<WindowAnchor>('window_get_anchor')
 
@@ -13,3 +14,9 @@ export const snapAnchor = () => invoke<WindowAnchor>('window_snap')
  * 前端不要自己算位移——这个窗口从不被激活，Chromium 不会送可靠的鼠标移动事件。
  */
 export const beginDrag = () => invoke<void>('window_begin_drag')
+
+/**
+ * 告诉宿主当前有几条柱、各多宽。窗口厚度（`Σ 柱宽 + 间隙`）由 Rust 派生后重设窗口，
+ * 返回夹过之后的布局——柱宽越界时以返回值为准（ADR-011 §2.3）。
+ */
+export const setLayout = (widths: number[]) => invoke<BarLayout>('bar_set_layout', { widths })

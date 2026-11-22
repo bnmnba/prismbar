@@ -1,8 +1,9 @@
 use crate::models::anchor::{Rect, WindowAnchor};
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use crate::services::window_service;
+use tauri::WebviewWindow;
 
 /// 目标显示器：取窗口当前所在屏，取不到时退回主屏。
-fn monitor_rect(window: &WebviewWindow) -> Result<(Rect, f64), String> {
+pub fn monitor_rect(window: &WebviewWindow) -> Result<(Rect, f64), String> {
     let monitor = window
         .current_monitor()
         .map_err(|e| format!("读取当前显示器失败：{e}"))?
@@ -23,19 +24,34 @@ fn monitor_rect(window: &WebviewWindow) -> Result<(Rect, f64), String> {
     ))
 }
 
-/// 把锚点应用到窗口：先定尺寸再定位置（位置依赖最终尺寸）。
-pub fn apply(window: &WebviewWindow, anchor: &WindowAnchor) -> Result<Rect, String> {
-    let anchor = anchor.normalized();
-    let (screen, scale) = monitor_rect(window)?;
-    let rect = anchor.rect(screen, scale);
+/// vpx → 物理像素的换算系数：`k = uiScale × dpr`（ADR-011 §2.2）。
+pub fn physical_factor(dpr: f64, ui_scale: f64) -> f64 {
+    dpr * ui_scale
+}
 
-    window
-        .set_size(PhysicalSize::new(rect.width as u32, rect.height as u32))
-        .map_err(|e| format!("设置窗口尺寸失败：{e}"))?;
-    window
-        .set_position(PhysicalPosition::new(rect.x, rect.y))
-        .map_err(|e| format!("设置窗口位置失败：{e}"))?;
+/// 只算矩形，不碰窗口。用于"先算好再一次性搬"，避免中间态闪动。
+pub fn rect_for(
+    window: &WebviewWindow,
+    anchor: &WindowAnchor,
+    thickness_vpx: f64,
+    ui_scale: f64,
+) -> Result<Rect, String> {
+    let (screen, dpr) = monitor_rect(window)?;
+    Ok(anchor.rect(screen, physical_factor(dpr, ui_scale), thickness_vpx))
+}
 
+/// 把锚点应用到窗口。
+///
+/// 尺寸与位置一次性落地（`SetWindowPos`），并且**不激活窗口**：
+/// 否则每次调整几何都会把前台应用的焦点抢走（ADR-003 §2.6）。
+pub fn apply(
+    window: &WebviewWindow,
+    anchor: &WindowAnchor,
+    thickness_vpx: f64,
+    ui_scale: f64,
+) -> Result<Rect, String> {
+    let rect = rect_for(window, anchor, thickness_vpx, ui_scale)?;
+    window_service::set_rect_no_activate(window, rect)?;
     Ok(rect)
 }
 
@@ -43,8 +59,13 @@ pub fn apply(window: &WebviewWindow, anchor: &WindowAnchor) -> Result<Rect, Stri
 ///
 /// 用窗口的真实位置而不是前端累计的拖动量：指针事件与窗口移动之间总有几帧误差，
 /// 松手那一刻的矩形才是用户看到的那个。
-pub fn snap(window: &WebviewWindow, anchor: &WindowAnchor) -> Result<WindowAnchor, String> {
-    let (screen, _) = monitor_rect(window)?;
+pub fn snap(
+    window: &WebviewWindow,
+    anchor: &WindowAnchor,
+    thickness_vpx: f64,
+    ui_scale: f64,
+) -> Result<WindowAnchor, String> {
+    let (screen, dpr) = monitor_rect(window)?;
     let pos = window
         .outer_position()
         .map_err(|e| format!("读取窗口位置失败：{e}"))?;
@@ -59,8 +80,10 @@ pub fn snap(window: &WebviewWindow, anchor: &WindowAnchor) -> Result<WindowAncho
         height: size.height as i32,
     };
 
-    let snapped = anchor.normalized().snapped_to(rect, screen);
-    apply(window, &snapped)?;
+    let snapped = anchor
+        .normalized()
+        .snapped_to(rect, screen, physical_factor(dpr, ui_scale));
+    apply(window, &snapped, thickness_vpx, ui_scale)?;
 
     Ok(snapped)
 }

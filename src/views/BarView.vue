@@ -3,38 +3,65 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import BarRail from '../components/bar/BarRail.vue'
-import { clampSpec } from '../modules/host/barSpec'
+import { clampColumns } from '../modules/host/barSpec'
 import { appPing } from '../services/systemService'
-import { getAnchor } from '../services/windowService'
-import type { WindowAnchor } from '../types/anchor'
-import type { BarSpec } from '../types/bar'
+import { getScale } from '../services/uiService'
+import { getAnchor, setLayout } from '../services/windowService'
+import type { BarEdge, WindowAnchor } from '../types/anchor'
+import type { BarColumn } from '../types/bar'
 
 /**
- * M1 样本 spec：进渲染前一律过 `clampSpec`，与将来模块推来的数据走同一条路。
- * M2 起这个值由计时模块（Rust TimerState）提供，前端不持有任何计时真相。
+ * M1 样本柱：**整个仓库里唯一的假数据**。
+ * M1.5 起改由模块清单提供（每个声明 `bar.renders` 的模块贡献一条柱，ADR-002 §2.6）。
+ * 进渲染前一律过 `clampColumns`，与将来模块推来的数据走同一条路。
  */
-const spec = ref<BarSpec>(
-  clampSpec({
-    version: 1,
-    owner: 'timer',
-    fill: { value: 0.38, color: 'phase' },
-    layers: [],
-    label: { kind: 'minutes', value: 16 },
-    phase: 'focus',
-    paused: false,
-    revision: 1,
-  }),
+const columns = ref<BarColumn[]>(
+  clampColumns([
+    {
+      width: 3,
+      spec: {
+        version: 2,
+        module: 'timer',
+        fill: { value: 0.38, color: 'phase' },
+        layers: [],
+        phase: 'focus',
+        paused: false,
+        revision: 1,
+      },
+    },
+    {
+      width: 2,
+      spec: {
+        version: 2,
+        module: 'demo',
+        fill: { value: 0.72, color: 'phase' },
+        layers: [],
+        phase: 'short_break',
+        paused: false,
+        revision: 1,
+      },
+    },
+  ]),
 )
 
 const anchor = ref<WindowAnchor | null>(null)
 const offline = ref(false)
 
+const edge = computed<BarEdge>(() => anchor.value?.edge ?? 'right')
+
 let unlisten: UnlistenFn | null = null
+
+/** CSS 侧只认 `--ui-scale`；Rust 侧用同一个数算物理像素，两边不会对不上（ADR-011 §2.2）。 */
+function applyScale(scale: number) {
+  const safe = Number.isFinite(scale) && scale > 0 ? scale : 1
+  document.documentElement.style.setProperty('--ui-scale', String(safe))
+}
 
 onMounted(async () => {
   try {
-    const [next, pong] = await Promise.all([getAnchor(), appPing('bar')])
+    const [next, scale, pong] = await Promise.all([getAnchor(), getScale(), appPing('bar')])
     anchor.value = next
+    applyScale(scale)
     if (!pong.startsWith('pong:')) offline.value = true
   } catch (error) {
     // 连不上后端时窗口内侧画一条红边，一眼看出 IPC 断了
@@ -42,7 +69,18 @@ onMounted(async () => {
     console.error('[prismbar] 后端未连通', error)
   }
 
-  // 拖动松手后由 Rust 吸附并广播：换边会改变柱体朝向，必须跟着重排
+  // 柱宽先报给宿主：窗口厚度 = Σ 柱宽 + 间隙，窗口尺寸由 Rust 重算
+  try {
+    const applied = await setLayout(columns.value.map((column) => column.width))
+    columns.value = columns.value.map((column, index) => ({
+      ...column,
+      width: applied.widths[index] ?? column.width,
+    }))
+  } catch (error) {
+    console.error('[prismbar] 上报柱布局失败', error)
+  }
+
+  // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排
   try {
     unlisten = await listen<WindowAnchor>('bar:anchor-changed', (event) => {
       anchor.value = event.payload
@@ -56,54 +94,23 @@ onUnmounted(() => {
   unlisten?.()
 })
 
-const edge = computed(() => anchor.value?.edge ?? 'right')
-const thickness = computed(() => anchor.value?.thickness ?? 14)
-const padAlong = computed(() => anchor.value?.padAlong ?? 24)
-
-/** 14px 宽放不下两位数分钟，故厚度 ≥ 12 才显示（ADR-003 §2.7）。 */
-const showLabel = computed(
-  () => (anchor.value?.label ?? 'minutes') === 'minutes' && thickness.value >= 12,
-)
-
-function onPrimary() {
-  // M1.5：打开悬浮面板（宿主默认行为）
-  console.info('[prismbar] 主操作：打开面板（M1.5 接入）')
+function onOpen(module: string) {
+  // M1.5：打开悬浮面板并切到该模块（panel 窗口还不存在）
+  console.info(`[prismbar] 左键：打开面板并切到 ${module}`)
 }
 
-function onSecondary() {
-  // M2：暂停/继续（计时模块的 onSecondary）
-  console.info('[prismbar] 次操作：暂停/继续（M2 接入）')
+function onToggle(module: string) {
+  // M2：该模块的 onToggle（计时模块 = 暂停/继续）
+  console.info(`[prismbar] 右键：${module} 的 onToggle`)
 }
 </script>
 
 <template>
-  <div class="bar-view" :class="{ 'is-offline': offline }">
-    <BarRail
-      :spec="spec"
-      :edge="edge"
-      :thickness="thickness"
-      :pad-along="padAlong"
-      :show-label="showLabel"
-      @primary="onPrimary"
-      @secondary="onSecondary"
-    />
-  </div>
+  <BarRail
+    :columns="columns"
+    :edge="edge"
+    :offline="offline"
+    @open="onOpen"
+    @toggle="onToggle"
+  />
 </template>
-
-<style scoped>
-.bar-view {
-  position: fixed;
-  inset: 0;
-}
-
-/* IPC 断开的可视信号：内侧一条 2px 红边 */
-.bar-view.is-offline::after {
-  content: '';
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: #ff4d4f;
-}
-</style>
