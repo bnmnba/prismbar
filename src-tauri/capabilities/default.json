@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "OneRing 柱窗口的最小权限集",
   "windows": ["bar"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

@@ -1,29 +1,87 @@
 use crate::models::anchor::WindowAnchor;
-use crate::services::anchor_service;
+use crate::services::{anchor_service, settings_service::SettingsStore, window_service};
 use std::sync::Mutex;
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
-/// 读取当前锚点（M0：内存态；M1 起改为 SQLite 持久化）。
+/// 锚点变化时通知前端：换边会改变柱体朝向，前端必须跟着重排。
+const ANCHOR_CHANGED: &str = "bar:anchor-changed";
+
+/// 读取当前锚点；没存过就返回默认值（不写盘，避免首启就产生文件）。
 #[tauri::command]
-pub fn window_get_anchor(anchor: State<'_, Mutex<WindowAnchor>>) -> Result<WindowAnchor, String> {
-    anchor
+pub fn window_get_anchor(settings: State<'_, Mutex<SettingsStore>>) -> Result<WindowAnchor, String> {
+    let store = settings
         .lock()
-        .map(|a| a.clone())
-        .map_err(|_| "锚点状态已损坏".to_string())
+        .map_err(|_| "配置状态已损坏".to_string())?;
+
+    Ok(store.anchor().unwrap_or_default())
 }
 
-/// 校验并应用新锚点，成功后写回内存态。
+/// 校验、应用并持久化一个新锚点。
 #[tauri::command]
 pub fn window_set_anchor(
     window: WebviewWindow,
     next: WindowAnchor,
-    anchor: State<'_, Mutex<WindowAnchor>>,
+    settings: State<'_, Mutex<SettingsStore>>,
 ) -> Result<WindowAnchor, String> {
     let normalized = next.normalized();
     anchor_service::apply(&window, &normalized)?;
 
-    let mut guard = anchor.lock().map_err(|_| "锚点状态已损坏".to_string())?;
-    *guard = normalized.clone();
+    let mut store = settings
+        .lock()
+        .map_err(|_| "配置状态已损坏".to_string())?;
+    store.set_anchor(&normalized)?;
 
     Ok(normalized)
+}
+
+/// 拖动结束：按窗口当前真实位置吸附到最近边缘，并落盘。
+#[tauri::command]
+pub fn window_snap(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<WindowAnchor, String> {
+    let snapped = snap_and_persist(&window, &app)?;
+    app.emit(ANCHOR_CHANGED, &snapped)
+        .map_err(|e| format!("广播锚点失败：{e}"))?;
+    Ok(snapped)
+}
+
+/// 开始拖动：起一个后台线程跟着系统光标搬窗口，松手后自动吸附。
+///
+/// 为什么不在前端算位移：柱窗口从不被激活，Chromium 在这种窗口里收不到可靠的
+/// 鼠标移动事件（点击能收到，移动收不到），所以前端无法驱动拖动。
+#[tauri::command]
+pub fn window_begin_drag(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    std::thread::spawn(move || {
+        if let Err(error) = window_service::drag_window(&window, || {
+            let snapped = snap_and_persist(&window, &app)?;
+            app.emit(ANCHOR_CHANGED, &snapped)
+                .map_err(|e| format!("广播锚点失败：{e}"))?;
+            Ok(())
+        }) {
+            eprintln!("[onering] 拖动失败：{error}");
+        }
+    });
+
+    Ok(())
+}
+
+fn snap_and_persist(window: &WebviewWindow, app: &AppHandle) -> Result<WindowAnchor, String> {
+    let settings = app.state::<Mutex<SettingsStore>>();
+
+    let current = {
+        let store = settings
+            .lock()
+            .map_err(|_| "配置状态已损坏".to_string())?;
+        store.anchor().unwrap_or_default()
+    };
+
+    let snapped = anchor_service::snap(window, &current)?;
+
+    let mut store = settings
+        .lock()
+        .map_err(|_| "配置状态已损坏".to_string())?;
+    store.set_anchor(&snapped)?;
+
+    Ok(snapped)
 }

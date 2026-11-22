@@ -1,21 +1,37 @@
 :root {
-  /* 阶段色：focus 暖橙 / 短休青绿 / 长休蓝紫 / 暂停降饱和 */
+  /* 阶段色：focus 暖橙 / 短休青绿 / 长休蓝紫 / 暂停降饱和 / 未占柱灰 */
   --phase-focus: #ff9f45;
   --phase-short-break: #35d0b0;
   --phase-long-break: #8b93ff;
   --phase-paused: #9aa0a6;
+  --phase-idle: #5b5f66;
 
   /* 轨道：暗壁纸与亮壁纸下都要能看见，故用半透明黑 + 一道内描边 */
   --track-fill: rgba(0, 0, 0, 0.22);
   --track-edge: rgba(255, 255, 255, 0.18);
 
-  --radius-bar: 4px;
+  /* 三角端头：本身是热区，平时比轨道略亮一点，悬停再亮一档 */
+  --cap-fill: rgba(255, 255, 255, 0.16);
+  --cap-fill-hover: rgba(255, 255, 255, 0.32);
+
+  /* 模块装饰层（edge-strip）：半透明白，压在任何阶段色上都可读 */
+  --strip-fill: rgba(255, 255, 255, 0.55);
+
+  /* 分钟数字落在填充上，故用深色 */
+  --label-on-fill: #201704;
   --font-bar: 600 10px/1 "Segoe UI", ui-sans-serif, system-ui, sans-serif;
 }
 
+/*
+ * margin 必须归零、overflow 必须 hidden：
+ * 默认 body 外边距会让文档多出滚动余量，Chromium 就会在右侧画滚动条；
+ * 18px 宽的窗口经不起任何滚动条——布局与命中区会一起偏。
+ */
 html,
 body,
 #app {
+  margin: 0;
   height: 100%;
+  overflow: hidden;
   background: transparent;
 }

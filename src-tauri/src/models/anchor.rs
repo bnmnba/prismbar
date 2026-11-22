@@ -139,12 +139,68 @@ impl WindowAnchor {
             height,
         }
     }
+
+    /// 松手吸附：按窗口中心到四条边的距离选最近边，再把沿边位置折算成比例。
+    ///
+    /// 只返回锚点，不碰窗口；换算成矩形仍走 `rect()`，保证"拖到哪"与"贴回哪"用同一套几何。
+    pub fn snapped_to(&self, rect: Rect, screen: Rect) -> Self {
+        let base = self.normalized();
+        let center_x = rect.x as f64 + rect.width as f64 / 2.0;
+        let center_y = rect.y as f64 + rect.height as f64 / 2.0;
+
+        let candidates = [
+            (center_x - screen.x as f64, Edge::Left),
+            (
+                screen.x as f64 + screen.width as f64 - center_x,
+                Edge::Right,
+            ),
+            (center_y - screen.y as f64, Edge::Top),
+            (
+                screen.y as f64 + screen.height as f64 - center_y,
+                Edge::Bottom,
+            ),
+        ];
+
+        let mut edge = base.edge;
+        let mut best = f64::INFINITY;
+        for (distance, candidate) in candidates {
+            // 平局时留在原来的边，否则窗口停在屏幕正中会来回跳
+            let biased = if candidate == base.edge {
+                distance - 0.5
+            } else {
+                distance
+            };
+            if biased < best {
+                best = biased;
+                edge = candidate;
+            }
+        }
+
+        let offset_ratio = match edge {
+            Edge::Left | Edge::Right => free_ratio(screen.y, screen.height, rect.height, rect.y),
+            Edge::Top | Edge::Bottom => free_ratio(screen.x, screen.width, rect.width, rect.x),
+        };
+
+        Self {
+            edge,
+            offset_ratio,
+            ..base
+        }
+    }
 }
 
-/// 沿边方向按比例落位，并夹在可用空间内（窗口比屏幕大时贴起始边）。
 fn offset_start(start: i32, span: i32, size: i32, ratio: f64) -> i32 {
     let free = (span - size).max(0) as f64;
     start + (free * ratio).round() as i32
+}
+
+/// 由"当前落在哪"反算沿边比例：0 = 起始边，1 = 结束边，不可移动时归 0。
+fn free_ratio(start: i32, span: i32, size: i32, pos: i32) -> f64 {
+    let free = span - size;
+    if free <= 0 {
+        return 0.0;
+    }
+    ((pos - start) as f64 / free as f64).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -247,5 +303,118 @@ mod tests {
         let b = anchor.rect(screen_1080p(), f64::NAN);
         assert_eq!(a, anchor.rect(screen_1080p(), 1.0));
         assert_eq!(b, anchor.rect(screen_1080p(), 1.0));
+    }
+
+    #[test]
+    fn snap_near_right_edge_keeps_right_and_ratio() {
+        // 拖到屏幕右侧、垂直居中：应贴回右边，比例约 0.5
+        let rect = Rect {
+            x: 1850,
+            y: 360,
+            width: 18,
+            height: 350,
+        };
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
+        assert_eq!(snapped.edge, Edge::Right);
+        assert!((snapped.offset_ratio - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn snap_near_bottom_edge_switches_edge_and_uses_x() {
+        let rect = Rect {
+            x: 400,
+            y: 1030,
+            width: 350,
+            height: 18,
+        };
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
+        assert_eq!(snapped.edge, Edge::Bottom);
+        // x = 400 → 400 / (1920 - 350) = 0.253
+        assert!((snapped.offset_ratio - 0.253).abs() < 0.01);
+    }
+
+    #[test]
+    fn snap_hanging_below_screen_goes_to_bottom_and_clamps_ratio() {
+        // 窗口大半拖到屏幕下方：最近的是下边，沿边比例夹到 1
+        let rect = Rect {
+            x: 1900,
+            y: 2000,
+            width: 18,
+            height: 350,
+        };
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
+        assert_eq!(snapped.edge, Edge::Bottom);
+        assert!(snapped.offset_ratio > 0.99);
+    }
+
+    #[test]
+    fn snap_clamps_ratio_to_zero_when_above_screen() {
+        let rect = Rect {
+            x: -60,
+            y: -100,
+            width: 18,
+            height: 350,
+        };
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
+        assert_eq!(snapped.edge, Edge::Left);
+        assert_eq!(snapped.offset_ratio, 0.0);
+    }
+
+    #[test]
+    fn snap_keeps_current_edge_when_distances_tie() {
+        // 正方形屏幕、窗口正中：四边距离完全相等，应留在原来的边而不是乱跳
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+        let rect = Rect {
+            x: (1000 - 18) / 2,
+            y: (1000 - 350) / 2,
+            width: 18,
+            height: 350,
+        };
+        assert_eq!(
+            WindowAnchor::default().snapped_to(rect, screen).edge,
+            Edge::Right
+        );
+        let left = WindowAnchor {
+            edge: Edge::Left,
+            ..Default::default()
+        };
+        assert_eq!(left.snapped_to(rect, screen).edge, Edge::Left);
+    }
+
+    #[test]
+    fn snap_is_idempotent_after_apply() {
+        let anchor = WindowAnchor::default();
+        let rect = anchor.rect(screen_1080p(), 1.0);
+        let snapped = anchor.snapped_to(rect, screen_1080p());
+        // 已经在贴边位置时，吸附不应改变任何东西
+        assert_eq!(snapped.edge, anchor.edge);
+        assert!((snapped.offset_ratio - anchor.offset_ratio).abs() < 1e-9);
+        assert_eq!(snapped.rect(screen_1080p(), 1.0), rect);
+    }
+
+    #[test]
+    fn snap_on_monitor_with_offset_uses_that_monitor_rect() {
+        // 副屏在右侧：屏幕原点不是 (0,0)，吸附必须相对本屏算
+        let screen = Rect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let rect = Rect {
+            x: 3800,
+            y: 400,
+            width: 18,
+            height: 350,
+        };
+        let snapped = WindowAnchor::default().snapped_to(rect, screen);
+        assert_eq!(snapped.edge, Edge::Right);
+        // 400 / (1080 - 350) = 0.548
+        assert!((snapped.offset_ratio - 0.548).abs() < 0.01);
     }
 }

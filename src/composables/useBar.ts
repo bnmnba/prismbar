@@ -1,32 +1,21 @@
 import { computed } from 'vue'
-import type { TimerPhase } from '../types/timer'
-
-export interface BarSource {
-  remainingSeconds: number
-  totalSeconds: number
-  phase: TimerPhase
-  paused: boolean
-}
+import type { BarSpec } from '../types/bar'
 
 /**
- * 柱体只消费两个派生化（AGENTS.md §5）：
- * - `ratio` 决定柱高
- * - `phase` 决定颜色与端头
- * 这里不持有任何计时真相，入参由 Rust 的 TimerState 提供。
+ * 柱体只消费两个派生化（ADR-004 §7）：`fill` 决定柱高、阶段决定颜色。
+ * 这里不持有任何计时真相——spec 由模块提供，模块的真相来自 Rust。
+ * （原先的 `fill = remaining / total` 已按 ADR-003 §2.3 改为已过比例。）
  */
-export function useBar(source: () => BarSource) {
-  const ratio = computed(() => {
-    const { remainingSeconds, totalSeconds } = source()
-    if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return 0
-    return Math.min(1, Math.max(0, remainingSeconds / totalSeconds))
-  })
-
-  const minutes = computed(() => Math.max(1, Math.ceil(source().remainingSeconds / 60)))
+export function useBar(spec: () => BarSpec) {
+  const fill = computed(() => spec().fill.value)
 
   return {
-    ratio,
-    minutes,
-    phase: computed(() => source().phase),
-    paused: computed(() => source().paused),
+    fill,
+    minutes: computed(() => {
+      const label = spec().label
+      return label === null ? null : Math.max(1, Math.round(label.value))
+    }),
+    phase: computed(() => spec().phase),
+    paused: computed(() => spec().paused),
   }
 }
