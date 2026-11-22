@@ -5,6 +5,8 @@
 >
 > 技术基线：`docs/OneRing V0.1 技术方案与开源拆解.md`
 > 形态与技术再评估：`docs/ADR-001-入口形态从圆环改为贴边柱.md`（**先读这份，它解释了为什么下面全是"柱"而不是"环"**）
+> 模块系统：`docs/ADR-002-模块系统与插件形态.md`
+> 柱体三区交互与渲染：`docs/ADR-003-柱体三区交互与插件渲染契约.md`
 > 产品路线与取舍：`readme.md`
 
 ---
@@ -21,15 +23,22 @@
 
 | 项 | 值 |
 |---|---|
-| 日期 | 2026-11-21 |
-| 阶段 | **M0 之前：只有设计与文档，仓库内无任何代码** |
-| 产品定位 | 以**贴边竖柱**为入口、以 Rust 为时间权威来源、本地优先的 Windows 番茄钟护眼工具 |
-| 入口形态 | 贴屏幕边缘的柱状进度条（**不是**悬浮圆环，2026-11-21 已决策变更，见 ADR-001） |
+| 日期 | 2026-11-22 |
+| 阶段 | **M0 已完成**：脚手架可跑、柱窗口按锚点定位、`cargo test` 8 项通过 |
+| 产品定位 | 以**贴边竖柱**为入口、以 Rust 为时间权威来源、本地优先的时间管理工具（模块化） |
+| 入口形态 | 贴屏幕边缘的柱状进度条，三区交互（**不是**悬浮圆环，见 ADR-001 / ADR-003） |
+| 架构 | 模块是一等元素：内置模块（Vue）+ 外部模块（zip → iframe 沙箱），见 ADR-002 |
 | 目标平台 | Windows 10 / 11 优先；macOS / Linux 不阻塞设计，但不在 V0.1 验收范围 |
 
-本机环境（2026-11-21 实测）：Node v22.22.2 ✅ · pnpm 10.28.2 ✅ · git 2.55 ✅ · WebView2 157 ✅ · **Rust ❌** · **MSVC + Windows SDK ❌**
+本机环境（2026-11-22 实测）：Node v22.22.2 ✅ · pnpm 10.34.9 ✅ · git 2.55 ✅ · WebView2 157 ✅ · Rust 1.100.0 ✅ · MSVC（VS2022 Community + Win SDK）✅
 
-**下一步（阻塞项）**：补 MSVC Build Tools → 装 rustup（`stable-x86_64-pc-windows-msvc`）→ M0 脚手架 → ADR-001 §8 冒烟验证 → 计时状态机。
+**下一步**：M1 贴边柱（按 ADR-003 重写 `BarView` 的三区 + 三角端头，补拖动/吸附/不抢焦点）→ M1.5 模块壳（注册表 + 面板 + 装/删/排序 + 设置模块）→ M2 计时核心。
+
+**已落地的代码事实**（别重复造）：
+- `src-tauri/src/models/anchor.rs`：锚点 + 纯几何 `rect()`，8 项单测覆盖（含 DPI、夹取、防御性 scale）。
+- `src-tauri/src/services/anchor_service.rs`：把锚点应用到窗口（先尺寸后位置）。
+- `src-tauri/src/commands/{system,window}.rs`：`app_ping`、`window_get_anchor`、`window_set_anchor`。
+- `src/views/BarView.vue` + `src/components/bar/BarRail.vue`：**M0 占位柱**（静态样本值，单区点击），待 ADR-003 重写。
 
 ---
 
@@ -48,6 +57,9 @@
 11. **不做逐像素点击穿透。** 柱窗口是"柱体 + 几像素留白"，整窗可点、不穿透、不做 `WM_NCHITTEST` 钩子、不轮询鼠标位置切换 `ignore_cursor_events`。**一旦代码里出现"检测鼠标是否在图形上再决定穿透"，说明形态又走回圆环了，停下来改设计。**
 12. **窗口不抢焦点。** 点击柱体不得让前台应用失焦（在编辑器里打字的人点一下柱不该丢光标）。`focused(false)` + 必要时 `WS_EX_NOACTIVATE`。
 13. **窗口位置用比例存，不用绝对像素。** 贴边窗口存 `edge + offset_ratio + monitor_id`；存 `(x, y)` 会在 125%/150% 缩放和换屏后漂移。
+14. **目录即真相。** `plugins/<id>/module.json` 存在就算已安装；`modules.json`（将来是 SQLite）里的排序与开关只是缓存，缓存坏了必须能从磁盘重建，不允许出现"库里有、盘上没有"的双真相。
+15. **模块只能通过 host API 用能力，不能扩展后端。** Tauri command 是编译期注册的，zip 不可能带来新的 Rust 能力。模块的一切需求都必须落在预先定义并校验过的 API 面上；想加能力 = 改宿主 = 升 `apiVersion`。
+16. **柱体只允许一个"占柱模块"，且只能用声明式 BarSpec 渲染。** 禁止在柱窗口里嵌 iframe、禁止模块自带 HTML 进柱体、禁止两个模块同时画柱。
 
 ---
 
@@ -67,8 +79,10 @@
 | 日志 | tracing + tracing-subscriber |
 | 测试 | Vitest（前端）+ cargo test（核心状态机） |
 | 包管理 | pnpm（唯一，不混用 npm/yarn） |
+| 模块解压 | `zip` crate（只做解压 + 校验；不引入需要 git 依赖的包） |
+| 模块运行时 | iframe `sandbox` + Tauri `asset` 协议 + `postMessage` RPC（见 ADR-002 §2.8） |
 
-版本策略：脚手架生成后提交并锁定 lockfile；Tauri 与插件保持同属 2.x。
+版本策略：脚手架生成后提交并锁定 lockfile；Tauri 与插件保持同属 2.x；`HOST_API_VERSION` 是模块兼容性的唯一开关。
 
 **为什么还是 Tauri**：柱形态让"透明 + 逐像素命中测试"降级为可选装饰；柱高动画只是 `transform: scaleY`；而路线图后半段全是 Web 强项。完整重算见 ADR-001 §5。
 
@@ -86,24 +100,38 @@
 │   ├── ADR-001-入口形态从圆环改为贴边柱.md
 │   └── OneRing V0.1 技术方案与开源拆解.md
 ├── src/                 # Vue 前端
-│   ├── components/{bar,timer,settings,common}/
+│   ├── modules/         # 模块宿主：注册表、内置模块定义、iframe RPC 桥
+│   │   ├── registry.ts
+│   │   ├── builtin/{timer,settings}/
+│   │   └── host/{sandbox.ts,rpc.ts,barSpec.ts}
+│   ├── components/{bar,module,settings,common}/
 │   ├── composables/{useTimer,useBar,useWindow}.ts
 │   ├── stores/{timer,settings,statistics}.ts
 │   ├── services/{timerService,settingsService,statisticsService}.ts
-│   ├── types/{timer,session,settings}.ts
+│   ├── types/{timer,session,settings,module,bar}.ts
 │   └── views/{BarView,PanelView,SettingsView}.vue
 └── src-tauri/
     ├── src/
     │   ├── main.rs / lib.rs
-    │   ├── commands/{timer,settings,window,statistics}.rs
+    │   ├── commands/{timer,settings,window,statistics,module,bar}.rs
     │   ├── core/timer/{state,engine,transition,scheduler}.rs
     │   ├── core/reminder/{engine,scheduler}.rs
-    │   ├── services/{timer,reminder,settings,statistics,anchor}_service.rs
-    │   ├── models/{timer,session,settings,anchor}.rs
+    │   ├── core/module/{manifest.rs,store.rs,install.rs}   # 纯 fs 逻辑，可单测
+    │   ├── services/{timer,reminder,settings,statistics,anchor,module}_service.rs
+    │   ├── models/{timer,session,settings,anchor,module,bar}.rs
     │   ├── repositories/{timer,session,settings}_repository.rs
     │   └── infrastructure/{database,notification,tray,shortcuts,displays}.rs
     ├── capabilities/
     └── tauri.conf.json
+```
+
+运行时目录（不进仓库，跟用户数据一起走）：
+
+```text
+{appDataDir}/OneRing/
+├── .system/modules.json     # 排序 / 隐藏 / 占柱模块（缓存，可重建）
+├── plugins/<id>/            # 已安装 = 这里有目录
+└── packages/<id>.zip        # 仓库：可安装的包，也是卸载时的回收处
 ```
 
 约束：`commands/` 只做参数校验与转发，业务逻辑一律下沉到 `services/`；`core/` 不依赖 Tauri API，保证可单测。
@@ -141,7 +169,7 @@ interface TimerState {
 
 默认配置（秒为内部单位）：focus 1500 / short 300 / long 900 / 长休息间隔 4 / `autoStartFocus=false` / `autoStartBreak=true`。
 
-**柱体只消费两个派生化**：`progress = 1 - remaining / total`（决定柱高）、`phase`（决定颜色与端头）。前端不得持有除这两个之外的计时真相。
+**柱体只消费两个派生化**：`fill = remaining / total`（**柱高 ∝ 剩余**，随专注减少而变矮，见 ADR-001 §2）、`phase`（决定颜色）。端头形状已恒定（ADR-003），不再承载阶段。前端不得持有除这两个之外的计时真相。
 
 ---
 
@@ -155,9 +183,16 @@ timer_stop() / timer_skip() / timer_reset()
 timer_get_config() / timer_update_config(config)
 settings_get(key) / settings_set(key, value)
 statistics_today() / statistics_range(from, to)
-window_get_anchor() / window_set_anchor(anchor) / window_cycle_edge()
+window_get_anchor() / window_set_anchor(next) / window_cycle_edge()
 window_show() / window_hide()
+
+module_list() / module_install(zipPath) / module_remove(id) / module_refresh()
+module_reorder(ids) / module_set_hidden(id, hidden)
+bar_get_spec() / bar_set_spec(spec) / bar_clear() / bar_set_owner(id)
+panel_toggle() / panel_close()
 ```
+
+已实现：`app_ping`、`window_get_anchor`、`window_set_anchor`。其余按里程碑补齐，**不要提前留空壳命令**。
 
 锚点结构（位置真相在 Rust，与 `timer_state` 一起落盘）：
 
@@ -232,21 +267,32 @@ reminder:triggered   reminder:dismissed
 
 `panel`：独立窗口，可缩放、可隐藏，承载设置/统计。**不要通过改变柱窗口尺寸来"展开面板"** —— 悬停 resize 会抖，命中区域也跟着抖。
 
-### 8.4 交互契约
+### 8.4 三区交互契约（ADR-003）
 
-| 操作 | 行为 |
-|---|---|
-| 单击柱体 | 开始 / 暂停（最高频，一键完成） |
-| 右键柱体 | 菜单：开始/暂停、跳过、结束、换边、设置、隐藏、退出 |
-| 拖动 | 只允许沿边缘滑动；松手吸附最近边缘（可关） |
-| 悬停 400ms | 显示 `panel` 或一行提示（可选，不影响计时） |
-| 全局快捷键 | 显隐柱、开始/暂停（不能与系统快捷键冲突，注册失败要提示） |
+柱体沿边方向分三段，全部由宿主绘制：上三角（尖头朝下）→ 主柱体 → 下三角（尖头朝上）。
+
+```text
+capH  = max(8, round(thickness * 0.8))   // thickness 14 → 11
+bodyH = length - 2 * capH                // 302 - 22 → 280
+```
+
+| 区域 | 语义 | 默认行为 |
+|---|---|---|
+| `capBottom`（下三角） | 次要操作 | 当前模块 `onSecondary`；计时模块 = 暂停/继续 |
+| `capTop` + `body` | 主要操作 | 打开悬浮面板；可被模块 `onPrimary` 覆盖 |
+| 右键 | 菜单 | 开始/暂停、跳过、结束、换边、设置、隐藏、退出 |
+| 拖动 | 只允许沿边缘滑动，松手吸附最近边缘（可关） | — |
+| 全局快捷键 | 显隐柱、开始/暂停（冲突要提示，不静默失败） | — |
+
+**下三角热区必须向下延伸到 `padAlong`**（命中约 14×35 而非 14×11）；两处点击都走模块声明的回调，模块未声明时用上表默认值。
 
 ### 8.5 视觉契约
 
-- 轨道（全长低透明度底）+ 进度柱（阶段色）。柱高 `= length * remaining / total`，锚定屏幕边缘一侧生长。
-- 阶段：focus = 主题强调色、短休 = 青绿、长休 = 蓝紫、paused = 降饱和 + 柱体显示虚线断口（**不做闪烁**）。
-- 冗余编码（色弱可读）：柱体顶端端头形状区分阶段（focus 平头 / 短休 单内凹 / 长休 双内凹）+ `thickness ≥ 12` 时柱体竖排显示剩余分钟数。`label: 'none'` 是专家选项，默认不开。
+- 宿主骨架：轨道（全长低透明度底）+ 填充（阶段色）+ 上下三角端头。填充高 `= length * remaining / total`，自底边生长。
+- 模块装饰层只能通过 **BarSpec** 声明（`edge-strip` 内侧细进度柱、`frame` 外围进度框等），宿主校验并绘制；**禁止模块自带 HTML 进柱体**。
+- 阶段：focus = 暖橙 `#ff9f45`、短休 = 青绿 `#35d0b0`、长休 = 蓝紫 `#8b93ff`、paused = 降饱和 + 虚线断口（**不做闪烁**）。
+- 冗余编码（色弱可读）：颜色 + `thickness ≥ 12` 时竖排显示剩余分钟数 + 下三角内 ⏸/▶ 图标。`label: 'none'` 是专家选项，默认不开。
+- 未占柱（无 `bar.owner`）时：固定灰块 + 三角照画，点击回落到宿主默认。
 - 动画只用 `transform: scaleY()`，1s `linear` 或每 tick 跳变；禁止对 `height` 做 transition（触发布局）。
 
 ### 8.6 必须实机验证（Windows）
@@ -274,14 +320,16 @@ reminder:triggered   reminder:dismissed
 | 里程碑 | 内容 | 可执行的验收 |
 |---|---|---|
 | M0 初始化 | Vue+Vite+TS+Pinia、Tauri 2、pnpm 脚本、格式化 | `pnpm tauri dev` 出窗口；一个 echo command 前后端打通；能出 dev 构建 |
-| M1 贴边柱 | 透明无边框置顶窗口、柱体布局、剩余分钟标签、沿边拖动、锚点持久化、不抢焦点 | 柱常驻屏幕边缘；拖到别处松手吸附回边；重启回到原位；150% 缩放不漂移；点击柱编辑器不失焦 |
+| M1 贴边柱 | 三区柱体（上下三角 + 主柱体）、BarSpec 渲染、沿边拖动、锚点持久化、不抢焦点 | 柱常驻屏幕边缘；拖到别处松手吸附回边；重启回到原位；150% 缩放不漂移；点柱编辑器不失焦；下三角热区够点 |
+| M1.5 模块壳 | 模块注册表、悬浮面板、模块切换、装/删/排序、设置模块、iframe 沙箱与 RPC | 丢一个 zip 进 `plugins/` 重启即出现；UI 删除后 zip 回到 `packages/`；拖动能改顺序且重启保留；坏模块只让面板显示"加载失败"不影响壳 |
 | M2 计时核心 | 状态机、六个操作、后台调度、持久化 | 隐藏窗口/销毁窗口后计时正确；杀进程重启能恢复；`cargo test` 覆盖状态机与恢复 |
 | M3 番茄流程 | 自定义时长、自动切换、完成记录、声音提醒 | 连续跑完 4 轮，长休息正确触发；跳过休息进 focus；无重复 Session；柱高与剩余时间一致 |
 | M4 护眼提醒 | 休息提醒、遮罩（此处才需要全屏透明窗口）、20-20-20、延后、空闲检测 | 专注结束触发一次且仅一次；休息中无冲突提醒；关闭后不再触发 |
 | M5 托盘与快捷键 | 托盘菜单、显隐、开始/暂停、开机启动 | 隐藏后计时继续；快捷键不重复注册；退出时状态已落盘 |
 | M6 统计 | 今日/本周时长、番茄数、历史列表 | 统计与 `focus_sessions` 完全一致；跨天口径经测试 |
 
-开发顺序固定：`初始化 → 状态机 → 持久化 → 调度 → 贴边柱 → 窗口锚点 → 提醒 → 托盘 → 统计 → 稳定性`。**不要先做 UI 再补计时。**
+开发顺序固定：`初始化 → 状态机 → 持久化 → 调度 → 贴边柱 → 窗口锚点 → 模块壳 → 提醒 → 托盘 → 统计 → 稳定性`。**不要先做 UI 再补计时。**
+例外说明：按 ADR-002 §5，**M1.5 模块壳提到 M2 之前**（壳先立住，计时器以"模块"身份装入，避免为临时页面做改造）。
 
 ---
 
@@ -301,3 +349,41 @@ reminder:triggered   reminder:dismissed
 - 改窗口形态或交互 → 同时改本文第 8 节与 ADR-001，并说明回退方案是否仍成立。
 - 引入新依赖 → 在第 3 节登记一行理由；能用 CSS/标准库解决的不要加依赖。
 - 每完成一个里程碑 → 更新第 1 节「当前状态」表格。
+
+---
+
+## 13. 模块系统（实现细则见 ADR-002）
+
+### 13.1 一个模块是什么
+
+- 已安装 = `plugins/<id>/module.json` 存在；`id` 同时是文件夹名与 zip 名，`^[a-z0-9][a-z0-9-]{1,63}$`。
+- 内容是**已构建的静态资源**（`index.html` + js/css/图片），不要求、也不支持安装时构建。
+- 外部模块跑在 iframe 沙箱里，与宿主不同源，只能通过 `postMessage` RPC 使用 host API。
+
+### 13.2 安装的四条硬规则
+
+1. **先解压到 `.tmp-<id>/`，校验通过后原子改名**——改名成功才算安装结束，不允许出现半装目录。
+2. **逐条校验压缩包路径**：拒绝绝对路径、含 `..`、符号链接、设备文件；单文件 ≤ 32MB，总量 ≤ 128MB。
+3. 校验 `id` 与 `module.json` 的 `id` 一致，`apiVersion ≤ HOST_API_VERSION`，`permissions` 只允许白名单子集（未知权限 = 拒绝安装，不静默忽略）。
+4. 解压成功后 zip 移入 `packages/`；被拒绝的包移入 `packages/rejected/` 并写日志。
+
+### 13.3 卸载的两条路径
+
+| 触发 | 行为 |
+|---|---|
+| UI 卸载 | 若无 `packages/<id>.zip` 则先重打包 → 删目录 → 反注册 → 释放 `bar.owner` |
+| 外部删目录 | 下次扫描发现目录消失 → 反注册（**不打包、不可恢复**，没有源可打） |
+
+### 13.4 扫描时机
+
+启动 / 面板打开 / UI 点刷新。**不装文件系统 watcher**（Windows 事件对目录删除不可靠，且这是低频操作）。
+
+### 13.5 模块绝对不能做的事
+
+任意文件读写、任意 HTTP、执行命令、注册新窗口/新快捷键、模块间直接通信、给柱体塞 HTML、依赖宿主内部组件或 Pinia store。
+
+### 13.6 M1.5 只提供的 host API
+
+`storage.get/set/remove`（自动 `mod:<id>:` 前缀）、`bar.setSpec/clear`、`panel.close/resize`、`host.version`、`log.*`。
+
+新增 API = 改宿主 + 升 `HOST_API_VERSION`，且必须在 ADR-002 §2.7 的表格里登记。

@@ -1,0 +1,21 @@
+:root {
+  /* 阶段色：focus 暖橙 / 短休青绿 / 长休蓝紫 / 暂停降饱和 */
+  --phase-focus: #ff9f45;
+  --phase-short-break: #35d0b0;
+  --phase-long-break: #8b93ff;
+  --phase-paused: #9aa0a6;
+
+  /* 轨道：暗壁纸与亮壁纸下都要能看见，故用半透明黑 + 一道内描边 */
+  --track-fill: rgba(0, 0, 0, 0.22);
+  --track-edge: rgba(255, 255, 255, 0.18);
+
+  --radius-bar: 4px;
+  --font-bar: 600 10px/1 "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  background: transparent;
+}
