@@ -24,14 +24,14 @@ impl SettingsStore {
                 Ok(values) => values,
                 Err(error) => {
                     let backup = dir.join("settings.corrupt.json");
-                    eprintln!("[onering] settings.json 解析失败，已备份为 settings.corrupt.json：{error}");
+                    eprintln!("[prismbar] settings.json 解析失败，已备份为 settings.corrupt.json：{error}");
                     let _ = fs::rename(&path, &backup);
                     BTreeMap::new()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => {
-                eprintln!("[onering] 读取 settings.json 失败，使用默认值：{error}");
+                eprintln!("[prismbar] 读取 settings.json 失败，使用默认值：{error}");
                 BTreeMap::new()
             }
         };

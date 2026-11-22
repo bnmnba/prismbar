@@ -39,7 +39,7 @@ onMounted(async () => {
   } catch (error) {
     // 连不上后端时窗口内侧画一条红边，一眼看出 IPC 断了
     offline.value = true
-    console.error('[onering] 后端未连通', error)
+    console.error('[prismbar] 后端未连通', error)
   }
 
   // 拖动松手后由 Rust 吸附并广播：换边会改变柱体朝向，必须跟着重排
@@ -48,7 +48,7 @@ onMounted(async () => {
       anchor.value = event.payload
     })
   } catch (error) {
-    console.error('[onering] 订阅锚点变化失败', error)
+    console.error('[prismbar] 订阅锚点变化失败', error)
   }
 })
 
@@ -67,12 +67,12 @@ const showLabel = computed(
 
 function onPrimary() {
   // M1.5：打开悬浮面板（宿主默认行为）
-  console.info('[onering] 主操作：打开面板（M1.5 接入）')
+  console.info('[prismbar] 主操作：打开面板（M1.5 接入）')
 }
 
 function onSecondary() {
   // M2：暂停/继续（计时模块的 onSecondary）
-  console.info('[onering] 次操作：暂停/继续（M2 接入）')
+  console.info('[prismbar] 次操作：暂停/继续（M2 接入）')
 }
 </script>
 

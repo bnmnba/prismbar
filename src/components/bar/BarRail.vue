@@ -67,7 +67,7 @@ function onPointerDown(event: PointerEvent) {
 
   origin = { x: event.screenX, y: event.screenY }
   pointerId = event.pointerId
-  void beginDrag().catch((error: unknown) => console.error('[onering] 启动拖动失败', error))
+  void beginDrag().catch((error: unknown) => console.error('[prismbar] 启动拖动失败', error))
 }
 
 function onPointerUp(event: PointerEvent) {

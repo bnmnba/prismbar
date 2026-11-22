@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "OneRing",
+  "productName": "Prismbar",
   "version": "0.1.0",
-  "identifier": "com.onering.desktop",
+  "identifier": "com.prismbar.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "bar",
-        "title": "OneRing",
+        "title": "彩虹柱",
         "width": 18,
         "height": 350,
         "resizable": false,

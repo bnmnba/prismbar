@@ -59,7 +59,7 @@ pub fn window_begin_drag(window: WebviewWindow, app: AppHandle) -> Result<(), St
                 .map_err(|e| format!("广播锚点失败：{e}"))?;
             Ok(())
         }) {
-            eprintln!("[onering] 拖动失败：{error}");
+            eprintln!("[prismbar] 拖动失败：{error}");
         }
     });
 

@@ -1,13 +1,13 @@
 [package]
-name = "onering"
+name = "prismbar"
 version = "0.1.0"
-description = "OneRing —— 以贴边柱为入口的本地优先时间管理工具"
-authors = ["OneRing"]
+description = "彩虹柱 Prismbar —— 以贴边细条为入口的本地优先时间管理工具"
+authors = ["Prismbar"]
 edition = "2024"
 
 [lib]
 # Windows 上 bin 与 lib 同名会冲突，故 lib 加后缀
-name = "onering_lib"
+name = "prismbar_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

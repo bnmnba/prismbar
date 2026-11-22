@@ -10,8 +10,8 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // 配置目录与用户数据同处（ADR-005 §5）：{appDataDir}/OneRing/.system
-            let dir = app.path().app_data_dir()?.join("OneRing").join(".system");
+            // 配置目录与用户数据同处（ADR-005 §5）：{appDataDir}/Prismbar/.system
+            let dir = app.path().app_data_dir()?.join("Prismbar").join(".system");
             let store = SettingsStore::load(&dir);
             let anchor = store.anchor().unwrap_or_default();
             app.manage(Mutex::new(store));
@@ -35,5 +35,5 @@ pub fn run() {
             commands::window::window_begin_drag,
         ])
         .run(tauri::generate_context!())
-        .expect("OneRing 启动失败");
+        .expect("彩虹柱启动失败");
 }
