@@ -95,3 +95,17 @@
 | TickTick | 时间与任务如何整合 |
 | Obsidian | Markdown 本地数据与双链理念 |
 | DeepHUD / Pausetta / Pomotroid / LockIn | 见技术基线第 14 节（含许可证红线） |
+
+## 7. 命令
+
+```bash
+pnpm tauri dev              # 跑应用：自动起 Vite + 编译 Rust + 弹出柱窗口
+pnpm check                  # 前端类型检查（vue-tsc --noEmit）
+pnpm build                  # 类型检查 + 前端产物
+
+cd src-tauri
+cargo test                  # 核心状态机单测
+cargo check --all-targets   # 编译检查（警告即失败）
+```
+
+`pnpm run dev` 只起前端开发服务器（`http://localhost:1420`），在浏览器里打开没有桌面外壳、`invoke` 全部失败。**日常开发只用 `pnpm tauri dev`。**
