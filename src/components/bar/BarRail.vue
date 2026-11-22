@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toneOf } from '../../modules/host/barSpec'
-import { beginDrag } from '../../services/windowService'
+import { pointerDown } from '../../services/windowService'
 import { isVertical as isVerticalEdge } from '../../types/anchor'
 import type { BarEdge } from '../../types/anchor'
 import type { BarColumn } from '../../types/bar'
@@ -9,64 +9,25 @@ import type { BarColumn } from '../../types/bar'
 const props = defineProps<{
   columns: BarColumn[]
   edge: BarEdge
+  /** 起点 / 终点刻度的宽度（vpx）。只影响柱条内部的视觉刻度（ADR-003 §2.2）。 */
+  tickWidth: number
   offline?: boolean
 }>()
 
-const emit = defineEmits<{ open: [module: string]; toggle: [module: string] }>()
-
 const vertical = computed(() => isVerticalEdge(props.edge))
 
-/** 松手时位移超过这个距离就算拖动而不是点击（与 Rust 侧阈值同一个口径）。 */
-const DRAG_THRESHOLD = 3
-
-let origin: { x: number; y: number } | null = null
-let pointerId: number | null = null
-
-/** 点到刻度上时没有归属，回落到第一条柱：整条边条都算入口。 */
-function moduleAt(event: MouseEvent): string | null {
-  const target = event.target as HTMLElement | null
-  const column = target?.closest<HTMLElement>('[data-module]')
-  return column?.dataset.module ?? props.columns[0]?.spec.module ?? null
-}
-
 /**
- * 按下即把拖动交给 Rust：它起线程跟着系统光标搬窗口，松手后自己吸附并广播锚点。
- * 前端算不了位移——这个窗口从不被激活，Chromium 只送点击，不送可靠的移动事件。
+ * 按下就把指针交给 Rust：之后拖动、松手吸附、以及「没移动就算点击」都在那边判定。
+ *
+ * 这里只做一件事——把左右键区分开。判定结果通过 `bar:pointer` 回来，
+ * 那时才知道点到了哪条柱（要用 `elementFromPoint`，不能靠 DOM 事件）。
  */
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return
-
-  origin = { x: event.screenX, y: event.screenY }
-  pointerId = event.pointerId
-  void beginDrag().catch((error: unknown) => console.error('[prismbar] 启动拖动失败', error))
-}
-
-function onPointerUp(event: PointerEvent) {
-  if (!origin || event.pointerId !== pointerId) return
-
-  const dx = event.screenX - origin.x
-  const dy = event.screenY - origin.y
-  origin = null
-  pointerId = null
-
-  // 这一次是拖动，点击语义不触发
-  if (Math.hypot(dx, dy) > DRAG_THRESHOLD) return
-
-  const module = moduleAt(event)
-  if (module !== null && module !== '') emit('open', module)
-}
-
-function onPointerCancel() {
-  origin = null
-  pointerId = null
-}
-
-/** 右键 = 该模块的「切换运行态」，直接执行、不弹菜单（ADR-003 §2.3）。 */
-function onContextMenu(event: MouseEvent) {
-  event.preventDefault()
-
-  const module = moduleAt(event)
-  if (module !== null && module !== '') emit('toggle', module)
+  if (event.button === 0) {
+    void pointerDown('left').catch((error: unknown) => console.error('[prismbar] 指针跟踪失败', error))
+  } else if (event.button === 2) {
+    void pointerDown('right').catch((error: unknown) => console.error('[prismbar] 指针跟踪失败', error))
+  }
 }
 </script>
 
@@ -74,10 +35,9 @@ function onContextMenu(event: MouseEvent) {
   <div
     class="rail"
     :class="[vertical ? 'is-vertical' : 'is-horizontal', `is-${edge}`, { 'is-offline': offline }]"
+    :style="{ '--tick-width': String(tickWidth) }"
     @pointerdown="onPointerDown"
-    @pointerup="onPointerUp"
-    @pointercancel="onPointerCancel"
-    @contextmenu="onContextMenu"
+    @contextmenu.prevent
   >
     <!-- 起点刻度（竖向在下 / 横向在左），DOM 里永远是第一个 -->
     <div class="tick" />
@@ -139,33 +99,47 @@ function onContextMenu(event: MouseEvent) {
   flex-direction: row;
 }
 
-/* 起点 / 终点刻度：2 vpx 的低亮度实心块，跨满整条边条的厚度 */
+/* 起点 / 终点刻度：低亮度实心块，跨满整条边条的厚度 */
 .is-vertical .tick {
-  flex: 0 0 calc(2 * var(--vpx));
+  flex: 0 0 calc(var(--tick-width) * var(--vpx));
   width: 100%;
   background: var(--tick-fill);
 }
 
 .is-horizontal .tick {
-  flex: 0 0 calc(2 * var(--vpx));
+  flex: 0 0 calc(var(--tick-width) * var(--vpx));
   height: 100%;
   background: var(--tick-fill);
 }
 
+/* 柱与柱之间没有缝隙：多条柱拼成一条连续的色带（ADR-003 §2.4） */
 .columns {
   display: flex;
+  gap: 0;
   flex: 1 1 auto;
-  gap: calc(2 * var(--vpx));
   min-width: 0;
   min-height: 0;
 }
 
-.is-vertical .columns {
+/*
+ * 列表顺序 = 由屏幕内侧向屏幕边缘。
+ * 所以第一条柱永远在内侧，最后一条（兜底柱）永远贴着物理边缘；
+ * 左右/上下两个方向要反过来排，否则同一个"最底"会落到不同位置（ADR-003 §2.4）。
+ */
+.is-right .columns {
   flex-direction: row;
 }
 
-.is-horizontal .columns {
+.is-left .columns {
+  flex-direction: row-reverse;
+}
+
+.is-bottom .columns {
   flex-direction: column;
+}
+
+.is-top .columns {
+  flex-direction: column-reverse;
 }
 
 /* 一条柱：宽度是「垂直于边」的那一维，由模块声明（ADR-011 §2.3） */

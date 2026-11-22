@@ -4,10 +4,8 @@ use serde::{Deserialize, Serialize};
 pub const BAR_WIDTH_MIN: u32 = 2;
 /// 单条柱的宽度上限（vpx）。再宽就失去「极窄」的意义。
 pub const BAR_WIDTH_MAX: u32 = 12;
-/// 相邻两条柱之间的间隙（vpx），固定值。
-pub const BAR_GAP_VPX: f64 = 2.0;
-/// 并列柱数上限（ADR-003 §2.4）。
-pub const MAX_COLUMNS: usize = 4;
+/// 并列柱数上限：内容柱最多 4 条，兜底柱恒占最后一条，合计 5（ADR-003 §2.4）。
+pub const MAX_COLUMNS: usize = 5;
 /// 没有模块占柱时的默认宽度。
 pub const DEFAULT_BAR_WIDTH: u32 = 3;
 
@@ -28,7 +26,7 @@ impl Default for BarLayout {
 }
 
 impl BarLayout {
-    /// 夹进合法区间：单条 2..12 vpx、最多 4 条、至少 1 条。
+    /// 夹进合法区间：单条 2..12 vpx、最多 5 条、至少 1 条。
     ///
     /// 不做「静默接受非法状态」：模块清单写错了宽度，这里收窄而不是让窗口算出负数。
     pub fn normalized(&self) -> Self {
@@ -46,12 +44,12 @@ impl BarLayout {
         Self { widths }
     }
 
-    /// 窗口「垂直于边」的那一维（vpx）：Σ 各柱宽度 + 间隙 ×（柱数 − 1）。
+    /// 窗口「垂直于边」的那一维（vpx）= Σ 各柱宽度。
+    ///
+    /// **柱与柱之间没有间隙**：多条柱拼成一条连续的色带，缝隙会把 3 vpx 宽的柱
+    /// 切成读不出来的碎片（ADR-003 §2.4）。
     pub fn thickness_vpx(&self) -> f64 {
-        let widths = &self.normalized().widths;
-        let sum: u32 = widths.iter().sum();
-        let gaps = (widths.len().saturating_sub(1)) as f64;
-        sum as f64 + BAR_GAP_VPX * gaps
+        self.normalized().widths.iter().sum::<u32>() as f64
     }
 }
 
@@ -67,17 +65,18 @@ mod tests {
     }
 
     #[test]
-    fn four_columns_add_three_gaps() {
+    fn five_columns_add_no_gap() {
+        // 4 条内容柱 + 1 条兜底柱，柱间无缝隙
         let layout = BarLayout {
-            widths: vec![3, 3, 3, 3],
+            widths: vec![3, 3, 3, 3, 3],
         };
-        assert_eq!(layout.thickness_vpx(), 18.0);
+        assert_eq!(layout.thickness_vpx(), 15.0);
     }
 
     #[test]
-    fn mixed_widths_sum_with_gaps() {
+    fn mixed_widths_are_summed() {
         let layout = BarLayout { widths: vec![3, 2] };
-        assert_eq!(layout.thickness_vpx(), 7.0);
+        assert_eq!(layout.thickness_vpx(), 5.0);
     }
 
     #[test]

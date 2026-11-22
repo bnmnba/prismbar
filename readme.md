@@ -103,14 +103,36 @@
 
 ## 7. 命令
 
+### 7.1 开发
+
 ```bash
 pnpm tauri dev              # 跑应用：自动起 Vite + 编译 Rust + 弹出柱窗口
 pnpm check                  # 前端类型检查（vue-tsc --noEmit）
-pnpm build                  # 类型检查 + 前端产物
+pnpm build                  # 类型检查 + 前端产物（dist/）
 
 cd src-tauri
-cargo test                  # 核心状态机单测
+cargo test                  # 核心状态机与几何单测
 cargo check --all-targets   # 编译检查（警告即失败）
 ```
 
 `pnpm run dev` 只起前端开发服务器（`http://localhost:1420`），在浏览器里打开没有桌面外壳、`invoke` 全部失败。**日常开发只用 `pnpm tauri dev`。**
+
+### 7.2 Release
+
+```bash
+pnpm tauri build                    # 完整发行：release exe + msi + nsis 安装包
+pnpm tauri build --no-bundle        # 只要 exe，不打安装包
+```
+
+| 产物 | 路径（相对 `src-tauri/target/release/`） | v0.1.0 实测 |
+|---|---|---|
+| 可执行文件 | `prismbar.exe` | 4.3 MB |
+| NSIS 安装包 | `bundle/nsis/Prismbar_0.1.0_x64-setup.exe` | 1.4 MB |
+| MSI 安装包 | `bundle/msi/Prismbar_0.1.0_x64_en-US.msi` | 2.0 MB |
+
+- `prismbar.exe` 单文件可直开：前端已内嵌，不需要 Vite、不需要 node。安装包只多出开始菜单项、卸载项与安装目录。
+- `tauri.conf.json` 里 `bundle.targets = "all"`，所以 `pnpm tauri build` 两种包都打；只要一种用 `--bundles nsis` 或 `--bundles msi`，不打安装包用 `--no-bundle`（也不会去下载打包工具链）。
+- 首次打安装包需联网下载 NSIS / WiX 工具链，一次之后有缓存。
+- 耗时（`lto = true` + `codegen-units = 1` + `strip`）：全新构建约 14 min；只改前端也要重链 Rust，约 8 min；只改 Rust 走增量。
+- 冷启动实测（release，进程启动 → 柱窗首次可见）：266 / 286 ms；换新产物首启 469 ms（Defender 扫未签名的 exe）。
+- 安装包已能构建，但**尚未实机安装验证**（装 / 卸一圈还没跑）。

@@ -6,8 +6,6 @@ export interface WindowAnchor {
   edge: BarEdge
   /** 沿边位置 0..1，0.5 = 居中 */
   offsetRatio: number
-  /** 离该边的距离（vpx），0 = 贴边；> 0 = 浮动 */
-  inset: number
   /** null = 主显示器 */
   monitorId: string | null
   /** 沿边长度（vpx），唯一需要用户调的尺寸 */

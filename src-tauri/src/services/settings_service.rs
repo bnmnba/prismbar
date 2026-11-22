@@ -1,4 +1,4 @@
-use crate::models::anchor::WindowAnchor;
+use crate::models::anchor::{Edge, WindowAnchor};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -6,11 +6,33 @@ use std::path::{Path, PathBuf};
 
 const ANCHOR_KEY: &str = "window.anchor";
 const UI_SCALE_KEY: &str = "ui.scale";
+const TICK_WIDTH_KEY: &str = "bar.tickWidth";
+const GUARD_WIDTH_KEY: &str = "bar.guardWidth";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
 pub const UI_SCALE_MIN: f64 = 0.6;
 pub const UI_SCALE_MAX: f64 = 3.0;
+/// 缩放的步进：存进来的值先落到 0.1 的整倍上，配置里不留 1.26 这种数。
+pub const UI_SCALE_STEP: f64 = 0.1;
+
+/// 起点 / 终点刻度的宽度（vpx）。只影响柱条内部的视觉刻度，与兜底柱宽度无关（ADR-003 §2.2）。
+///
+/// 下限 2 与柱宽下限同一个原因：1 vpx 在 150% DPI 下会因取整消失。
+pub const TICK_WIDTH_DEFAULT: f64 = 2.0;
+pub const TICK_WIDTH_MIN: f64 = 2.0;
+pub const TICK_WIDTH_MAX: f64 = 6.0;
+
+/// 兜底柱的宽度（vpx）。按「屏幕 × 边」各存一份——每块屏、每条边被遮挡的像素数不同，
+/// 一个全局值盖不住（ADR-011 §2.3）。上限给到 12：它是补偿量，圆角屏与前摄遮挡可能吃很多。
+pub const GUARD_WIDTH_DEFAULT: f64 = 2.0;
+pub const GUARD_WIDTH_MIN: f64 = 2.0;
+pub const GUARD_WIDTH_MAX: f64 = 12.0;
+
+/// 兜底宽度的一个格子：`"<monitorId>|<edge>"`，主显示器写 `"primary"`。
+fn guard_slot(monitor_id: Option<&str>, edge: Edge) -> String {
+    format!("{}|{}", monitor_id.unwrap_or("primary"), edge.key())
+}
 
 /// 最小的键值配置存储。
 ///
@@ -58,8 +80,6 @@ impl SettingsStore {
     }
 
     /// 虚拟像素的全局缩放（`ui.scale`）。缺失或非数值时回默认 1.0。
-    ///
-    /// 只读：写入要等设置页（M1.5）建好，那时再补 `set_ui_scale` 与 `ui_set_scale`。
     pub fn ui_scale(&self) -> f64 {
         self.values
             .get(UI_SCALE_KEY)
@@ -67,6 +87,101 @@ impl SettingsStore {
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(UI_SCALE_MIN, UI_SCALE_MAX))
             .unwrap_or(UI_SCALE_DEFAULT)
+    }
+
+    /// 写回夹过、并对齐到步进的缩放值。
+    pub fn set_ui_scale(&mut self, scale: f64) -> Result<f64, String> {
+        let scale = if scale.is_finite() {
+            let stepped = (scale / UI_SCALE_STEP).round() * UI_SCALE_STEP;
+            // 0.1 的整倍在二进制里不是精确值，落盘前收到一位小数，免得存档里出现 1.2000000000000002
+            (stepped.clamp(UI_SCALE_MIN, UI_SCALE_MAX) * 10.0).round() / 10.0
+        } else {
+            UI_SCALE_DEFAULT
+        };
+
+        self.values
+            .insert(UI_SCALE_KEY.to_string(), serde_json::json!(scale));
+        self.flush()?;
+        Ok(scale)
+    }
+
+    /// 起点 / 终点刻度的宽度（`bar.tickWidth`）。缺失或非数值时回默认 2 vpx。
+    ///
+    /// **只管柱条内部的视觉刻度**。兜底柱的宽度是另一个量（`guard_width`），
+    /// 两者默认都取 2，但改一个不会带动另一个（ADR-003 §2.4.2）。
+    pub fn tick_width(&self) -> f64 {
+        self.values
+            .get(TICK_WIDTH_KEY)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(TICK_WIDTH_MIN, TICK_WIDTH_MAX))
+            .unwrap_or(TICK_WIDTH_DEFAULT)
+    }
+
+    /// 写回夹过的刻度宽度，返回最终生效的那个。
+    pub fn set_tick_width(&mut self, vpx: f64) -> Result<f64, String> {
+        let vpx = if vpx.is_finite() {
+            vpx.clamp(TICK_WIDTH_MIN, TICK_WIDTH_MAX)
+        } else {
+            TICK_WIDTH_DEFAULT
+        };
+
+        self.values
+            .insert(TICK_WIDTH_KEY.to_string(), serde_json::json!(vpx));
+        self.flush()?;
+        Ok(vpx)
+    }
+
+    /// 当前「屏幕 × 边」格里的兜底柱宽度。没写过就是默认值，不当成"用户设成了 2"。
+    ///
+    /// 返回 `(宽度, 是否写过)`：设置页要靠第二个值决定显示 `2 vpx` 还是 `2 vpx（默认）`。
+    pub fn guard_width(&self, monitor_id: Option<&str>, edge: Edge) -> (f64, bool) {
+        let slot = guard_slot(monitor_id, edge);
+        let stored = self
+            .values
+            .get(GUARD_WIDTH_KEY)
+            .and_then(|map| map.get(&slot))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite());
+
+        match stored {
+            Some(value) => (value.clamp(GUARD_WIDTH_MIN, GUARD_WIDTH_MAX), true),
+            None => (GUARD_WIDTH_DEFAULT, false),
+        }
+    }
+
+    /// 写回当前「屏幕 × 边」格里的兜底柱宽度，返回最终生效的那个。
+    pub fn set_guard_width(
+        &mut self,
+        monitor_id: Option<&str>,
+        edge: Edge,
+        vpx: f64,
+    ) -> Result<f64, String> {
+        let vpx = if vpx.is_finite() {
+            vpx.round().clamp(GUARD_WIDTH_MIN, GUARD_WIDTH_MAX)
+        } else {
+            GUARD_WIDTH_DEFAULT
+        };
+
+        let slot = guard_slot(monitor_id, edge);
+        let entry = self
+            .values
+            .entry(GUARD_WIDTH_KEY.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+
+        // 这一格所在的容器坏了（手改过配置）就整块重建：宽度是设备补偿量，
+        // 丢了只要用户再调一次，比让设置页永久报错好（AGENTS 铁律 11）。
+        if !entry.is_object() {
+            eprintln!("[prismbar] bar.guardWidth 不是对象，已重建");
+            *entry = serde_json::json!({});
+        }
+        let map = entry
+            .as_object_mut()
+            .ok_or_else(|| "兜底宽度配置已损坏".to_string())?;
+        map.insert(slot, serde_json::json!(vpx));
+
+        self.flush()?;
+        Ok(vpx)
     }
 
     /// 原子写：先写临时文件再改名，避免中途断电留下半个 JSON。
@@ -79,5 +194,56 @@ impl SettingsStore {
         let tmp = self.path.with_file_name("settings.tmp.json");
         fs::write(&tmp, text).map_err(|e| format!("写临时配置失败：{e}"))?;
         fs::rename(&tmp, &self.path).map_err(|e| format!("替换配置失败：{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每个用例一个独立目录：`load` 读不到文件就从空表开始，正好不碰用户配置。
+    fn store(name: &str) -> SettingsStore {
+        let dir = std::env::temp_dir().join(format!("prismbar-settings-test-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        SettingsStore::load(&dir)
+    }
+
+    #[test]
+    fn ui_scale_snaps_to_step_and_clamps() {
+        let mut store = store("scale");
+
+        assert_eq!(store.set_ui_scale(1.26).unwrap(), 1.3);
+        assert_eq!(store.ui_scale(), 1.3);
+
+        assert_eq!(store.set_ui_scale(9.0).unwrap(), UI_SCALE_MAX);
+        assert_eq!(store.set_ui_scale(0.1).unwrap(), UI_SCALE_MIN);
+        assert_eq!(store.set_ui_scale(f64::NAN).unwrap(), UI_SCALE_DEFAULT);
+    }
+
+    #[test]
+    fn guard_width_is_per_edge_and_defaults_to_unset() {
+        let mut store = store("guard");
+
+        // 没写过：给默认值，且明确告诉调用方"这不是用户设的"
+        assert_eq!(store.guard_width(None, Edge::Right), (GUARD_WIDTH_DEFAULT, false));
+
+        store.set_guard_width(None, Edge::Right, 5.0).unwrap();
+        assert_eq!(store.guard_width(None, Edge::Right), (5.0, true));
+        // 换一条边还是默认：一个全局值盖不住每块屏每条边（ADR-011 §2.3）
+        assert_eq!(store.guard_width(None, Edge::Left), (GUARD_WIDTH_DEFAULT, false));
+
+        // 夹取
+        assert_eq!(store.set_guard_width(None, Edge::Left, 99.0).unwrap(), GUARD_WIDTH_MAX);
+        assert_eq!(store.set_guard_width(None, Edge::Left, 0.0).unwrap(), GUARD_WIDTH_MIN);
+    }
+
+    #[test]
+    fn tick_width_does_not_touch_guard_width() {
+        let mut store = store("independent");
+
+        store.set_tick_width(6.0).unwrap();
+        assert_eq!(store.tick_width(), 6.0);
+        // 两个宽度互不联动（ADR-003 §2.4.2）
+        assert_eq!(store.guard_width(None, Edge::Right).0, GUARD_WIDTH_DEFAULT);
     }
 }

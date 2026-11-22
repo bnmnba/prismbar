@@ -3,7 +3,8 @@ import type { BarColumn, BarEdgeStrip, BarLayer, BarSpec } from '../../types/bar
 /** 单条柱宽度区间（vpx，ADR-011 §2.5），与 Rust `models::layout` 同一口径。 */
 export const BAR_WIDTH_MIN = 2
 export const BAR_WIDTH_MAX = 12
-export const MAX_COLUMNS = 4
+/** 内容柱最多 4 条；兜底柱恒占最后一条，合计上限 5（ADR-003 §2.4）。 */
+export const MAX_COLUMNS = 5
 
 const STRIP_WIDTH_DEFAULT = 1
 const STRIP_WIDTH_MAX = 2

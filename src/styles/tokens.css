@@ -19,9 +19,29 @@
   --alert: #ff4d4f;
 
   /*
+   * 面板：暗色优先、直角、无阴影（ADR-010 §4.1）。
+   * 面板窗口是透明的，所以底色必须由这里画出来，否则会漏出桌面。
+   */
+  --panel-bg: #16181c;
+  --panel-fg: #e8eaed;
+  --panel-fg-dim: #9aa0a6;
+  --panel-line: rgba(255, 255, 255, 0.08);
+  --panel-hover: rgba(255, 255, 255, 0.06);
+  --panel-active: rgba(255, 255, 255, 0.13);
+
+  /*
+   * 滚动条：Chromium 默认槽宽 17px 带上下箭头，在 300 vpx 的面板里既挤正文又难看。
+   * 这里只留一条直角细线：槽 10 vpx、线 2 vpx、四周留 4 vpx 空白，不与面板描边贴死。
+   */
+  --scrollbar-gutter: calc(10 * var(--vpx));
+  --scrollbar-inset: calc(4 * var(--vpx));
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+
+  /*
    * vpx：界面尺寸的唯一换算（ADR-011 §2.2）。
    * 1 vpx = uiScale × 1 CSS px；Rust 侧的物理像素是 round(vpx × uiScale × dpr)。
-   * --ui-scale 由 BarView 在启动与收到 ui:scale-changed 时写入。
+   * --ui-scale 由两个窗口各自写入：柱窗用 uiScale，面板用 max(uiScale, 1)（ADR-011 §2.7）。
    */
   --ui-scale: 1;
   --vpx: calc(1px * var(--ui-scale));

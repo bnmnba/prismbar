@@ -18,10 +18,13 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# 只为一件事：给柱窗口加 WS_EX_NOACTIVATE，让点击不抢焦点（ADR-001 铁律 11）。
+# 只为一件事：接管柱窗口过程，让点击不抢焦点；置顶重申用前台事件钩子。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
 ] }

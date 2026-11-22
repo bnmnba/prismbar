@@ -4,12 +4,41 @@ mod services;
 
 use models::layout::BarLayout;
 use services::settings_service::SettingsStore;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
+
+/// 面板当前是否有焦点。用来区分「用户点到别处」和「刚显示出来还没拿到焦点」——
+/// 后者也会发一次 `Focused(false)`，据此收起会让面板一开就没。
+static PANEL_FOCUSED: AtomicBool = AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 面板失焦即收起：它是悬浮层，不是常驻窗口（ADR-002 §2.10）。
+        // 挂在应用级而不是面板窗口上：`on_window_event` 要等事件循环，
+        // 在创建窗口的 async 命令里注册会拖住那次创建（见 panel_service::ensure）。
+        .on_window_event(|window, event| {
+            if window.label() != "panel" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Focused(true) => PANEL_FOCUSED.store(true, Ordering::SeqCst),
+                tauri::WindowEvent::Focused(false) => {
+                    if !PANEL_FOCUSED.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    // 前景仍是自己 → 这条失焦是排队延迟造成的假信号，不算数。
+                    // 真点了别的应用时前景已经变了，才收起。
+                    if services::window_service::is_foreground(window) {
+                        return;
+                    }
+                    PANEL_FOCUSED.store(false, Ordering::SeqCst);
+                    let _ = window.hide();
+                }
+                _ => {}
+            }
+        })
         .setup(|app| {
             // 配置目录与用户数据同处（ADR-005 §5）：{appDataDir}/Prismbar/.system
             let dir = app.path().app_data_dir()?.join("Prismbar").join(".system");
@@ -20,6 +49,7 @@ pub fn run() {
             let thickness = layout.thickness_vpx();
             app.manage(Mutex::new(store));
             app.manage(Mutex::new(layout));
+            app.manage(Mutex::new(commands::panel::PanelState::default()));
 
             // 柱窗口在 tauri.conf.json 里是 visible=false，先定位再显示，
             // 避免默认位置闪一帧（ADR-003 §2.6）。
@@ -28,6 +58,9 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
                 services::window_service::make_non_activating(&window)
                     .map_err(std::io::Error::other)?;
+                // 后台盯前台变化，被别的置顶窗口压住就把自己挪回去（ADR-003 §2.6）
+                services::window_service::keep_topmost(&window)
+                    .map_err(std::io::Error::other)?;
                 window.show()?;
             }
 
@@ -35,12 +68,21 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::app_ping,
+            commands::system::app_exit,
+            commands::system::app_get_autostart,
+            commands::system::app_set_autostart,
             commands::window::window_get_anchor,
             commands::window::window_set_anchor,
             commands::window::window_snap,
-            commands::window::window_begin_drag,
+            commands::window::window_pointer_down,
             commands::bar::bar_set_layout,
-            commands::ui::ui_get_scale,
+            commands::ui::ui_get_metrics,
+            commands::ui::ui_set_scale,
+            commands::ui::ui_set_tick_width,
+            commands::ui::ui_set_guard_width,
+            commands::panel::panel_toggle,
+            commands::panel::panel_close,
+            commands::panel::panel_request,
         ])
         .run(tauri::generate_context!())
         .expect("彩虹柱启动失败");

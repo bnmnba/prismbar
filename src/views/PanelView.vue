@@ -1,0 +1,830 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { listen } from '@tauri-apps/api/event'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import { getVersion } from '@tauri-apps/api/app'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { MODULES, TAB_MODULES } from '../modules/host/demoModules'
+import type { SettingItem as ModuleSettingItem } from '../modules/host/demoModules'
+import { closePanel, takePanelRequest } from '../services/panelService'
+import { exitApp, getAutostart, setAutostart } from '../services/systemService'
+import type { AutostartState } from '../services/systemService'
+import {
+  applyScale,
+  getMetrics,
+  panelScale,
+  setGuardWidth,
+  setScale,
+  setTickWidth,
+} from '../services/uiService'
+import type { UiMetrics } from '../services/uiService'
+
+/**
+ * 面板一次只显示一页。运行页与设置页是两个入口，靠 `kind` 分开：
+ * 切换条进运行页（用），「我的」里的列表进设置页（配）。
+ * 模块管理只属于「我的」，任何设置页里都没有增删与排序（ADR-002 §2.11）。
+ */
+type Page =
+  | { kind: 'run'; moduleId: string }
+  | { kind: 'settings'; moduleId: string }
+  | { kind: 'mine' }
+
+const page = ref<Page>({ kind: 'run', moduleId: TAB_MODULES[0]?.id ?? '' })
+const metrics = ref<UiMetrics>({ scale: 1, tickWidth: 2, guardWidth: 2, guardWidthSet: false })
+const autostart = ref<AutostartState>({ enabled: false, available: false })
+const version = ref('—')
+const busy = ref(false)
+
+const unlisteners: UnlistenFn[] = []
+
+const currentModule = computed(() => {
+  const current = page.value
+  if (current.kind === 'mine') return null
+  return MODULES.find((module) => module.id === current.moduleId) ?? null
+})
+const isMine = computed(() => page.value.kind === 'mine')
+
+/** 柱体细到接近 1 物理像素时给一句提示（ADR-011 §5）。 */
+const tooThin = computed(() => metrics.value.scale < 0.8)
+
+/** 10 vpx 在当前缩放与系统缩放下是多少物理像素——设置页要显示等效值（ADR-011 §4）。 */
+const tenVpxPhysical = computed(() =>
+  Math.round(10 * metrics.value.scale * (window.devicePixelRatio || 1)),
+)
+
+/**
+ * 设置页的一行。把声明式 `SettingItem` 摊平成可渲染的形状，
+ * 免得模板里对联合类型做窄化——模板不做类型体操。
+ */
+interface Row {
+  label: string
+  kind: 'text' | 'readonly' | 'version' | 'autostart' | 'scale' | 'width'
+  value: string | null
+  note: string | null
+  min: number
+  max: number
+  step: number
+  widthKind: 'tick' | 'guard' | null
+}
+
+function toRow(item: ModuleSettingItem): Row {
+  const base: Row = {
+    label: item.label,
+    kind: 'text',
+    value: null,
+    note: null,
+    min: 0,
+    max: 0,
+    step: 0,
+    widthKind: null,
+  }
+
+  switch (item.kind) {
+    case 'text':
+      return { ...base, value: item.value }
+    case 'readonly':
+      return { ...base, kind: 'readonly', note: item.note }
+    case 'version':
+      return { ...base, kind: 'version' }
+    case 'autostart':
+      return { ...base, kind: 'autostart', note: item.note }
+    case 'scale':
+      return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: item.note }
+    case 'tick-width':
+      return {
+        ...base,
+        kind: 'width',
+        widthKind: 'tick',
+        min: item.min,
+        max: item.max,
+        note: item.note,
+      }
+    case 'guard-width':
+      return {
+        ...base,
+        kind: 'width',
+        widthKind: 'guard',
+        min: item.min,
+        max: item.max,
+        note: item.note,
+      }
+  }
+}
+
+const rows = computed<Row[]>(() =>
+  (currentModule.value?.settingsPage?.items ?? []).map(toRow),
+)
+
+/** 这一行当前的值。两个柱宽各取各的，互不联动（ADR-003 §2.4.2）。 */
+function currentValue(widthKind: 'tick' | 'guard' | null): number {
+  return Math.round(widthKind === 'guard' ? metrics.value.guardWidth : metrics.value.tickWidth)
+}
+
+function openRun(moduleId: string) {
+  const module = MODULES.find((entry) => entry.id === moduleId)
+
+  // 没有运行页的模块落到它自己的设置页：应用设置就是这种（ADR-002 §2.10 规则 4），
+  // 点它那条柱本来就想调设置，给一页"暂无该页面"没用。
+  if (module && module.runPage === null && module.settingsPage !== null) {
+    page.value = { kind: 'settings', moduleId }
+    return
+  }
+
+  page.value = { kind: 'run', moduleId }
+}
+
+function openSettings(moduleId: string) {
+  const module = MODULES.find((entry) => entry.id === moduleId)
+  // 没有设置页的模块不可进（「我的」里那一行也没有 `›`）
+  if (!module || module.settingsPage === null) return
+  page.value = { kind: 'settings', moduleId }
+}
+
+function openMine() {
+  page.value = { kind: 'mine' }
+}
+
+/** 三个度量项共用一个步进器：命令不同，读回来的都是全量 metrics。 */
+async function nudge(kind: 'scale' | 'tick' | 'guard', delta: number) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    let next: UiMetrics
+    if (kind === 'scale') {
+      // 缩放步进 0.1，先落到步进网格上，免得浮点累加出 1.2000000000000002
+      next = await setScale(Math.round((metrics.value.scale + delta) * 10) / 10)
+    } else if (kind === 'tick') {
+      next = await setTickWidth(metrics.value.tickWidth + delta)
+    } else {
+      next = await setGuardWidth(metrics.value.guardWidth + delta)
+    }
+
+    metrics.value = next
+    // 面板不随缩放缩小（ADR-011 §2.7）：Rust 的 panel_factor 用的是同一个口径
+    applyScale(panelScale(next.scale))
+  } catch (error) {
+    console.error('[prismbar] 修改界面度量失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 两个柱宽共用一条通路：`tick` 改刻度，`guard` 改兜底柱。 */
+async function nudgeWidth(widthKind: 'tick' | 'guard' | null, delta: number) {
+  if (widthKind === null) return
+  await nudge(widthKind, delta)
+}
+
+async function toggleAutostart() {
+  if (busy.value || !autostart.value.available) return
+  busy.value = true
+  try {
+    autostart.value = await setAutostart(!autostart.value.enabled)
+  } catch (error) {
+    console.error('[prismbar] 修改开机启动失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function quit() {
+  try {
+    await exitApp()
+  } catch (error) {
+    console.error('[prismbar] 退出失败', error)
+  }
+}
+
+/**
+ * 标题栏拖动。**必须避开标题栏里的按钮**。
+ *
+ * `startDragging()` 在 Windows 上内部是 `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`——
+ * 同步阻塞 WebView2 的 UI 线程去跑系统窗口移动循环。若在关闭按钮上冒泡触发它，
+ * 循环结束时 `mouseup` 已经不在 Chromium 手里，`click` 要求「按下与抬起同一元素」，
+ * 于是关闭按钮点了没反应（而且按住 × 拖还会把窗口拖走）。
+ * 判断放在这里而不是给按钮加 `.stop`：将来标题栏再添按钮，不必每个人记得加。
+ */
+function dragPanel(event: PointerEvent) {
+  if (event.button !== 0) return
+  if ((event.target as HTMLElement | null)?.closest('button')) return
+  void getCurrentWindow().startDragging()
+}
+
+/** 收起面板：× 按钮与 Esc 共用。失败要能在控制台看见，否则「点了没反应」无从查起。 */
+async function close() {
+  try {
+    await closePanel()
+  } catch (error) {
+    console.error('[prismbar] 收起面板失败', error)
+  }
+}
+
+onMounted(async () => {
+  try {
+    const next = await getMetrics()
+    metrics.value = next
+    applyScale(panelScale(next.scale))
+  } catch (error) {
+    console.error('[prismbar] 读取界面度量失败', error)
+  }
+
+  try {
+    autostart.value = await getAutostart()
+  } catch (error) {
+    console.error('[prismbar] 读取开机启动状态失败', error)
+  }
+
+  try {
+    version.value = await getVersion()
+  } catch (error) {
+    console.error('[prismbar] 读取版本号失败', error)
+  }
+
+  // 首次创建面板时，那次点击的广播早于本窗口加载完成，所以还要主动取一次待办
+  try {
+    const requested = await takePanelRequest()
+    if (requested !== null) openRun(requested)
+  } catch (error) {
+    console.error('[prismbar] 取待办模块失败', error)
+  }
+
+  unlisteners.push(
+    await listen<string | null>('panel:module', (event) => {
+      if (event.payload !== null) openRun(event.payload)
+    }),
+  )
+
+  window.addEventListener('keydown', onKeydown)
+})
+
+onUnmounted(() => {
+  for (const unlisten of unlisteners) unlisten()
+  window.removeEventListener('keydown', onKeydown)
+})
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') void close()
+}
+</script>
+
+<template>
+  <div class="panel">
+    <header class="title" @pointerdown="dragPanel">
+      <span class="brand">彩虹柱</span>
+      <!-- 按下时不冒泡到 header：否则 startDragging 会吃掉这次点击（见 dragPanel 注释） -->
+      <button
+        class="close"
+        type="button"
+        title="收起面板（Esc）"
+        aria-label="收起面板"
+        @pointerdown.stop
+        @click="close"
+      >
+        ×
+      </button>
+    </header>
+
+    <nav class="tabs">
+      <button
+        v-for="module in TAB_MODULES"
+        :key="module.id"
+        class="tab"
+        type="button"
+        :class="{ 'is-active': page.kind !== 'mine' && page.moduleId === module.id }"
+        @click="openRun(module.id)"
+      >
+        {{ module.name }}
+      </button>
+      <button
+        class="tab is-mine"
+        type="button"
+        :class="{ 'is-active': isMine }"
+        @click="openMine"
+      >
+        我的
+      </button>
+    </nav>
+
+    <section class="body">
+      <!-- 我的：模块管理 + 退出。管理动作只在这里，任何设置页里都没有 -->
+      <template v-if="isMine">
+        <h2 class="h2">模块</h2>
+        <ul class="list">
+          <li v-for="module in MODULES" :key="module.id">
+            <button
+              class="row"
+              type="button"
+              :disabled="module.settingsPage === null"
+              @click="openSettings(module.id)"
+            >
+              <span class="grip" aria-hidden="true">{{ module.removable ? '⠿' : '▮' }}</span>
+              <span class="row-name">{{ module.name }}</span>
+              <span class="row-meta">{{ module.removable ? `${module.bar.width} vpx` : '内置' }}</span>
+              <!-- 有设置页才有 ›：它表示这一行能进去，不是"这是个设置" -->
+              <span v-if="module.settingsPage" class="chev" aria-hidden="true">›</span>
+            </button>
+          </li>
+        </ul>
+        <p class="note">`›` 表示这一行能进它的设置页；运行页在切换条上。添加、删除、排序随 M1.5 的模块仓库一起接。</p>
+
+        <button class="quit" type="button" @click="quit">退出彩虹柱</button>
+      </template>
+
+      <!-- 模块不存在（刚被删掉、或柱上报了旧 id）：照样给一句，不留空面板 -->
+      <p v-else-if="currentModule === null" class="empty">暂无该页面</p>
+
+      <!-- 设置页：该模块自己的配置 -->
+      <template v-else-if="page.kind === 'settings'">
+        <button class="back" type="button" @click="openMine">← 我的</button>
+        <h2 class="h2">{{ currentModule.name }}</h2>
+
+        <template v-if="currentModule.settingsPage">
+          <div v-for="row in rows" :key="row.label" class="setting">
+            <span class="setting-label">{{ row.label }}</span>
+
+            <!-- 只读：一句事实，没有可操作的东西 -->
+            <template v-if="row.kind === 'readonly'">
+              <span class="setting-note">{{ row.note }}</span>
+            </template>
+
+            <template v-else-if="row.kind === 'text'">
+              <span class="setting-value">{{ row.value }}</span>
+            </template>
+
+            <template v-else-if="row.kind === 'version'">
+              <span class="setting-value">{{ version }}</span>
+            </template>
+
+            <template v-else-if="row.kind === 'autostart'">
+              <button
+                class="switch"
+                type="button"
+                :class="{ 'is-on': autostart.enabled }"
+                :disabled="busy || !autostart.available"
+                @click="toggleAutostart"
+              >
+                {{ autostart.enabled ? '已开启' : '已关闭' }}
+              </button>
+              <span class="setting-note">
+                {{ autostart.available ? row.note : `${row.note}（当前是开发构建，开关不可用）` }}
+              </span>
+            </template>
+
+            <!-- 虚拟像素：带一把 10 vpx 的尺子，等效值直接写出来 -->
+            <template v-else-if="row.kind === 'scale'">
+              <span class="stepper">
+                <button
+                  type="button"
+                  :disabled="busy || metrics.scale <= row.min + 0.001"
+                  @click="nudge('scale', -row.step)"
+                >
+                  −
+                </button>
+                <span class="stepper-value">{{ metrics.scale.toFixed(1) }}</span>
+                <button
+                  type="button"
+                  :disabled="busy || metrics.scale >= row.max - 0.001"
+                  @click="nudge('scale', row.step)"
+                >
+                  +
+                </button>
+              </span>
+              <div class="ruler">
+                <span class="ruler-block" aria-hidden="true" />
+                <span class="ruler-text">10 vpx ≈ {{ tenVpxPhysical }} 物理像素</span>
+                <span class="ruler-bar" aria-hidden="true" />
+              </div>
+              <span class="setting-note">{{ row.note }}</span>
+              <span v-if="tooThin" class="setting-note is-warn">
+                缩放低于 0.8 时柱体会细到接近 1 物理像素，可能看不清。
+              </span>
+            </template>
+
+            <!-- 两个柱宽：各管一处，互不联动 -->
+            <template v-else>
+              <span class="stepper">
+                <button
+                  type="button"
+                  :disabled="busy || currentValue(row.widthKind) <= row.min"
+                  @click="nudgeWidth(row.widthKind, -1)"
+                >
+                  −
+                </button>
+                <span class="stepper-value">{{ currentValue(row.widthKind) }} vpx</span>
+                <button
+                  type="button"
+                  :disabled="busy || currentValue(row.widthKind) >= row.max"
+                  @click="nudgeWidth(row.widthKind, 1)"
+                >
+                  +
+                </button>
+              </span>
+              <span v-if="row.widthKind === 'guard' && !metrics.guardWidthSet" class="setting-value">
+                默认
+              </span>
+              <span class="setting-note">{{ row.note }}</span>
+            </template>
+          </div>
+          <p v-if="currentModule.settingsPage.note" class="note">
+            {{ currentModule.settingsPage.note }}
+          </p>
+        </template>
+        <p v-else class="empty">暂无该页面</p>
+      </template>
+
+      <!-- 运行页：点柱体或切换条进来的那一页 -->
+      <template v-else>
+        <h2 class="h2">{{ currentModule.name }}</h2>
+        <p class="hint">{{ currentModule.summary }}</p>
+
+        <template v-if="currentModule.runPage">
+          <dl class="facts">
+            <div class="fact">
+              <dt>柱宽</dt>
+              <dd>{{ currentModule.bar.width }} vpx</dd>
+            </div>
+            <div class="fact">
+              <dt>已过</dt>
+              <dd>{{ Math.round(currentModule.spec.fill.value * 100) }}%</dd>
+            </div>
+            <div class="fact">
+              <dt>阶段</dt>
+              <dd>{{ currentModule.spec.phase }}</dd>
+            </div>
+          </dl>
+          <p v-if="currentModule.runPage.note" class="note">{{ currentModule.runPage.note }}</p>
+        </template>
+        <p v-else class="empty">暂无该页面</p>
+      </template>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  border: 1px solid var(--panel-line);
+  font-size: calc(12 * var(--vpx));
+  line-height: 1.5;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  border-bottom: 1px solid var(--panel-line);
+  /* 无边框窗口靠这里拖动（面板可激活，startDragging 在它身上有效） */
+  cursor: move;
+}
+
+.brand {
+  letter-spacing: calc(1 * var(--vpx));
+  color: var(--panel-fg-dim);
+}
+
+.close {
+  width: calc(18 * var(--vpx));
+  height: calc(18 * var(--vpx));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font-size: calc(14 * var(--vpx));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--panel-hover);
+  color: var(--panel-fg);
+}
+
+.tabs {
+  display: flex;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--panel-line);
+  overflow-x: auto;
+}
+
+.tab {
+  flex: 0 0 auto;
+  padding: calc(6 * var(--vpx)) calc(10 * var(--vpx));
+  border: 0;
+  border-bottom: calc(2 * var(--vpx)) solid transparent;
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font-size: calc(12 * var(--vpx));
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: var(--panel-hover);
+  color: var(--panel-fg);
+}
+
+.tab.is-active {
+  color: var(--panel-fg);
+  border-bottom-color: var(--phase-focus);
+}
+
+/* 「我的」恒在最后一位，不参与拖动排序（ADR-002 §2.10） */
+.tab.is-mine {
+  margin-left: auto;
+}
+
+.body {
+  flex: 1 1 auto;
+  padding: calc(10 * var(--vpx)) calc(12 * var(--vpx)) calc(16 * var(--vpx));
+  overflow-y: auto;
+}
+
+/*
+ * 两处可滚动的容器（切换条横向、内容区纵向）共用一条细线：
+ * 槽 10 vpx、线 2 vpx、四周留白 4 vpx，轨道与箭头都不画。
+ * 线本身靠 content-box 裁出来，全程直角——这里不出现 border-radius（ADR-010 §4.1）。
+ */
+.tabs::-webkit-scrollbar,
+.body::-webkit-scrollbar {
+  width: var(--scrollbar-gutter);
+  height: var(--scrollbar-gutter);
+}
+
+.tabs::-webkit-scrollbar-track,
+.body::-webkit-scrollbar-track,
+.tabs::-webkit-scrollbar-corner,
+.body::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Windows 上 Chromium 默认给滚动条两端画箭头按钮，细线样式里必须关掉 */
+.tabs::-webkit-scrollbar-button,
+.body::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 透明边框只做留白，命中区仍是整条 10 vpx 的槽，拖起来不费劲 */
+.tabs::-webkit-scrollbar-thumb,
+.body::-webkit-scrollbar-thumb {
+  border: var(--scrollbar-inset) solid transparent;
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+}
+
+.tabs::-webkit-scrollbar-thumb:hover,
+.body::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.h2 {
+  margin: calc(14 * var(--vpx)) 0 calc(6 * var(--vpx));
+  font-size: calc(12 * var(--vpx));
+  font-weight: 600;
+  color: var(--panel-fg);
+}
+
+.h2:first-child {
+  margin-top: 0;
+}
+
+.hint {
+  margin: 0 0 calc(10 * var(--vpx));
+  color: var(--panel-fg-dim);
+}
+
+.facts {
+  display: flex;
+  gap: calc(10 * var(--vpx));
+  margin: 0;
+}
+
+.fact {
+  flex: 1 1 0;
+  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  border: 1px solid var(--panel-line);
+}
+
+.fact dt {
+  color: var(--panel-fg-dim);
+  font-size: calc(11 * var(--vpx));
+}
+
+.fact dd {
+  margin: calc(2 * var(--vpx)) 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 整行是一个按钮：点哪都能进设置页，不必去瞄一个小图标 */
+.row {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--vpx));
+  width: 100%;
+  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  border-bottom: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.list > li:last-child .row {
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.row:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+/* 没有设置页的模块：整行不可点，只剩展示（拖动与删除随 M1.5 接） */
+.row:disabled {
+  color: var(--panel-fg-dim);
+  cursor: default;
+}
+
+.grip {
+  color: var(--panel-fg-dim);
+}
+
+.row-name {
+  flex: 1 1 auto;
+}
+
+.row-meta {
+  color: var(--panel-fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.chev {
+  color: var(--panel-fg-dim);
+}
+
+.back {
+  margin: 0 0 calc(8 * var(--vpx));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.back:hover {
+  color: var(--panel-fg);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(8 * var(--vpx));
+  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  border-bottom: 0;
+}
+
+.setting:last-of-type {
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.setting-label {
+  flex: 1 1 auto;
+}
+
+.setting-value {
+  color: var(--panel-fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-note {
+  flex: 1 1 100%;
+  color: var(--panel-fg-dim);
+  font-size: calc(11 * var(--vpx));
+}
+
+.setting-note.is-warn {
+  color: var(--alert);
+}
+
+/* 10 vpx 的尺子：一块实心 + 一条柱体示意，都是 vpx，跟着缩放一起变 */
+.ruler {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--vpx));
+  flex: 1 1 100%;
+  padding: calc(4 * var(--vpx)) 0;
+}
+
+.ruler-block {
+  width: calc(10 * var(--vpx));
+  height: calc(10 * var(--vpx));
+  background: var(--phase-focus);
+}
+
+.ruler-bar {
+  width: calc(3 * var(--vpx));
+  height: calc(22 * var(--vpx));
+  background: var(--phase-idle);
+}
+
+.ruler-text {
+  color: var(--panel-fg-dim);
+  font-size: calc(11 * var(--vpx));
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--vpx));
+}
+
+.stepper button {
+  width: calc(20 * var(--vpx));
+  height: calc(20 * var(--vpx));
+  padding: 0;
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--panel-fg);
+  font-size: calc(12 * var(--vpx));
+  cursor: pointer;
+}
+
+.stepper button:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.stepper button:disabled {
+  color: var(--panel-fg-dim);
+  cursor: default;
+  opacity: 0.5;
+}
+
+.stepper-value {
+  min-width: calc(46 * var(--vpx));
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.switch {
+  padding: calc(2 * var(--vpx)) calc(10 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.switch.is-on {
+  color: var(--panel-fg);
+  border-color: var(--phase-short-break);
+}
+
+.switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.note {
+  margin: calc(8 * var(--vpx)) 0 0;
+  color: var(--panel-fg-dim);
+}
+
+/* 模块作者没做这一页时留的一句话，不是错误状态 */
+.empty {
+  margin: calc(20 * var(--vpx)) 0 0;
+  color: var(--panel-fg-dim);
+  text-align: center;
+}
+
+.quit {
+  width: 100%;
+  margin-top: calc(18 * var(--vpx));
+  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--alert);
+  font: inherit;
+  cursor: pointer;
+}
+
+.quit:hover {
+  background: var(--panel-hover);
+}
+</style>

@@ -1,11 +1,28 @@
 use crate::models::anchor::WindowAnchor;
 use crate::models::layout::BarLayout;
+use crate::services::window_service::WatchButton;
 use crate::services::{anchor_service, settings_service::SettingsStore, window_service};
+use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 /// 锚点变化时通知前端：换边会改变柱体朝向，前端必须跟着重排。
 pub const ANCHOR_CHANGED: &str = "bar:anchor-changed";
+
+/// 一次点击（按下后没有移动就松开）。左键开面板，右键交给模块的 onToggle。
+pub const BAR_POINTER: &str = "bar:pointer";
+
+/// 点击的落点。坐标是**窗口内的物理像素**，前端按 `dpr` 换成 CSS 像素后做命中判定。
+///
+/// 为什么不在 Rust 里直接算"点到了第几条柱"：那要把刻度宽、柱宽、边的朝向
+/// 再实现一遍，等于给 CSS 布局造第二个真相。前端 `elementFromPoint` 一问就有答案。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerEvent {
+    pub button: String,
+    pub x: i32,
+    pub y: i32,
+}
 
 /// 当前几何的三个输入。厚度与应用缩放都不在锚点里（ADR-011 §3）。
 pub(crate) struct Geometry {
@@ -82,21 +99,46 @@ pub fn window_snap(window: WebviewWindow, app: AppHandle) -> Result<WindowAnchor
     Ok(snapped)
 }
 
-/// 开始拖动：起一个后台线程跟着系统光标搬窗口，松手后自动吸附。
+/// 按下：跟踪到松开，拖动则吸附，没拖动则是点击。
 ///
-/// 为什么不在前端算位移：柱窗口从不被激活，Chromium 在这种窗口里收不到可靠的
-/// 鼠标移动事件（点击能收到，移动收不到），所以前端无法驱动拖动。
+/// 为什么不在前端算：柱窗口从不被激活，Chromium 在这种窗口里只送来 `pointerdown`，
+/// 移动与 `pointerup` 都不可靠（拖动与点击都实测失效）。详见 ADR-003 §2.3。
 #[tauri::command]
-pub fn window_begin_drag(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+pub fn window_pointer_down(
+    button: String,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    let watch = if button == "right" {
+        WatchButton::Right
+    } else {
+        WatchButton::Left
+    };
+    let which = button;
+
     std::thread::spawn(move || {
         let bounds = window_service::workspace_bounds(&window);
-        if let Err(error) = window_service::drag_window(&window, bounds, || {
-            let snapped = snap_and_persist(&window, &app)?;
-            app.emit(ANCHOR_CHANGED, &snapped)
-                .map_err(|e| format!("广播锚点失败：{e}"))?;
-            Ok(())
-        }) {
-            eprintln!("[prismbar] 拖动失败：{error}");
+        let result = window_service::track_pointer(&window, watch, bounds, |release| {
+            if release.moved {
+                let snapped = snap_and_persist(&window, &app)?;
+                app.emit(ANCHOR_CHANGED, &snapped)
+                    .map_err(|e| format!("广播锚点失败：{e}"))?;
+                return Ok(());
+            }
+
+            app.emit(
+                BAR_POINTER,
+                PointerEvent {
+                    button: which.clone(),
+                    x: release.local.0,
+                    y: release.local.1,
+                },
+            )
+            .map_err(|e| format!("广播点击失败：{e}"))
+        });
+
+        if let Err(error) = result {
+            eprintln!("[prismbar] 指针跟踪失败：{error}");
         }
     });
 

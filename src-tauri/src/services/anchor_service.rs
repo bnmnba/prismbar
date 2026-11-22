@@ -65,7 +65,7 @@ pub fn snap(
     thickness_vpx: f64,
     ui_scale: f64,
 ) -> Result<WindowAnchor, String> {
-    let (screen, dpr) = monitor_rect(window)?;
+    let (screen, _) = monitor_rect(window)?;
     let pos = window
         .outer_position()
         .map_err(|e| format!("读取窗口位置失败：{e}"))?;
@@ -80,9 +80,7 @@ pub fn snap(
         height: size.height as i32,
     };
 
-    let snapped = anchor
-        .normalized()
-        .snapped_to(rect, screen, physical_factor(dpr, ui_scale));
+    let snapped = anchor.normalized().snapped_to(rect, screen);
     apply(window, &snapped, thickness_vpx, ui_scale)?;
 
     Ok(snapped)

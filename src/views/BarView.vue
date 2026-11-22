@@ -1,67 +1,95 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import BarRail from '../components/bar/BarRail.vue'
-import { clampColumns } from '../modules/host/barSpec'
+import { buildColumns, MODULES } from '../modules/host/demoModules'
+import { togglePanel } from '../services/panelService'
 import { appPing } from '../services/systemService'
-import { getScale } from '../services/uiService'
+import { applyScale, getMetrics } from '../services/uiService'
 import { getAnchor, setLayout } from '../services/windowService'
+import type { UiMetrics } from '../services/uiService'
 import type { BarEdge, WindowAnchor } from '../types/anchor'
 import type { BarColumn } from '../types/bar'
 
-/**
- * M1 样本柱：**整个仓库里唯一的假数据**。
- * M1.5 起改由模块清单提供（每个声明 `bar.renders` 的模块贡献一条柱，ADR-002 §2.6）。
- * 进渲染前一律过 `clampColumns`，与将来模块推来的数据走同一条路。
- */
-const columns = ref<BarColumn[]>(
-  clampColumns([
-    {
-      width: 3,
-      spec: {
-        version: 2,
-        module: 'timer',
-        fill: { value: 0.38, color: 'phase' },
-        layers: [],
-        phase: 'focus',
-        paused: false,
-        revision: 1,
-      },
-    },
-    {
-      width: 2,
-      spec: {
-        version: 2,
-        module: 'demo',
-        fill: { value: 0.72, color: 'phase' },
-        layers: [],
-        phase: 'short_break',
-        paused: false,
-        revision: 1,
-      },
-    },
-  ]),
-)
+/** Rust 判定完「这是一次点击」后回传的落点（窗口内物理像素）。 */
+interface PointerPayload {
+  button: 'left' | 'right'
+  x: number
+  y: number
+}
 
-const anchor = ref<WindowAnchor | null>(null)
+const DEFAULT_METRICS: UiMetrics = { scale: 1, tickWidth: 2, guardWidth: 2, guardWidthSet: false }
+
+const metrics = ref<UiMetrics>(DEFAULT_METRICS)
+const columns = ref<BarColumn[]>(buildColumns(MODULES, DEFAULT_METRICS.guardWidth))
 const offline = ref(false)
 
-const edge = computed<BarEdge>(() => anchor.value?.edge ?? 'right')
+const edge = ref<BarEdge>('right')
 
-let unlisten: UnlistenFn | null = null
+const unlisteners: UnlistenFn[] = []
 
-/** CSS 侧只认 `--ui-scale`；Rust 侧用同一个数算物理像素，两边不会对不上（ADR-011 §2.2）。 */
-function applyScale(scale: number) {
-  const safe = Number.isFinite(scale) && scale > 0 ? scale : 1
-  document.documentElement.style.setProperty('--ui-scale', String(safe))
+/**
+ * 重建柱布局并上报。顺序 = 模块在面板里的顺序，兜底柱恒在最后。
+ * 窗口厚度是 `Σ 柱宽`（无缝隙），由 Rust 派生后重设窗口；返回值是夹过的宽度，
+ * 以它为准——柱宽越界时状态跟着宿主走，不留第二份真相。
+ */
+async function syncLayout() {
+  const next = buildColumns(MODULES, metrics.value.guardWidth)
+
+  try {
+    const applied = await setLayout(next.map((column) => column.width))
+    columns.value = next.map((column, index) => ({
+      ...column,
+      width: applied.widths[index] ?? column.width,
+    }))
+  } catch (error) {
+    columns.value = next
+    console.error('[prismbar] 上报柱布局失败', error)
+  }
+}
+
+/**
+ * 点到了哪条柱。
+ *
+ * 用 `elementFromPoint` 而不是 DOM 事件：点击是 Rust 回传的坐标，
+ * 走 DOM 就得在窗口收不到 `pointerup` 的前提下重新实现一遍命中判定。
+ * 落在刻度上时没有归属，回落到第一条柱——整条边条都算入口（ADR-003 §2.2）。
+ */
+function moduleAt(x: number, y: number): string | null {
+  const dpr = window.devicePixelRatio || 1
+  const element = document.elementFromPoint(x / dpr, y / dpr)
+  const column = element?.closest<HTMLElement>('[data-module]')
+  return column?.dataset.module ?? columns.value[0]?.spec.module ?? null
+}
+
+async function onPointer(payload: PointerPayload) {
+  const module = moduleAt(payload.x, payload.y)
+  if (module === null) return
+
+  if (payload.button === 'right') {
+    // M2：该模块的 onToggle（计时模块 = 暂停/继续）
+    console.info(`[prismbar] 右键：${module} 的 onToggle`)
+    return
+  }
+
+  try {
+    await togglePanel(module)
+  } catch (error) {
+    console.error('[prismbar] 打开面板失败', error)
+  }
 }
 
 onMounted(async () => {
   try {
-    const [next, scale, pong] = await Promise.all([getAnchor(), getScale(), appPing('bar')])
-    anchor.value = next
-    applyScale(scale)
+    const [nextAnchor, nextMetrics, pong] = await Promise.all([
+      getAnchor(),
+      getMetrics(),
+      appPing('bar'),
+    ])
+    edge.value = nextAnchor.edge
+    metrics.value = nextMetrics
+    applyScale(nextMetrics.scale)
     if (!pong.startsWith('pong:')) offline.value = true
   } catch (error) {
     // 连不上后端时窗口内侧画一条红边，一眼看出 IPC 断了
@@ -69,48 +97,37 @@ onMounted(async () => {
     console.error('[prismbar] 后端未连通', error)
   }
 
-  // 柱宽先报给宿主：窗口厚度 = Σ 柱宽 + 间隙，窗口尺寸由 Rust 重算
-  try {
-    const applied = await setLayout(columns.value.map((column) => column.width))
-    columns.value = columns.value.map((column, index) => ({
-      ...column,
-      width: applied.widths[index] ?? column.width,
-    }))
-  } catch (error) {
-    console.error('[prismbar] 上报柱布局失败', error)
-  }
+  await syncLayout()
 
   // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排
-  try {
-    unlisten = await listen<WindowAnchor>('bar:anchor-changed', (event) => {
-      anchor.value = event.payload
-    })
-  } catch (error) {
-    console.error('[prismbar] 订阅锚点变化失败', error)
-  }
+  unlisteners.push(
+    await listen<WindowAnchor>('bar:anchor-changed', (event) => {
+      edge.value = event.payload.edge
+    }),
+  )
+
+  // 兜底柱宽度变了 → 窗口厚度变了 → 柱布局要重报；
+  // 缩放变了还要靠 Rust 重设窗口矩形（`ui_set_scale` 已经做了那一步）
+  unlisteners.push(
+    await listen<UiMetrics>('ui:metrics-changed', (event) => {
+      metrics.value = event.payload
+      applyScale(event.payload.scale)
+      void syncLayout()
+    }),
+  )
+
+  unlisteners.push(
+    await listen<PointerPayload>('bar:pointer', (event) => {
+      void onPointer(event.payload)
+    }),
+  )
 })
 
 onUnmounted(() => {
-  unlisten?.()
+  for (const unlisten of unlisteners) unlisten()
 })
-
-function onOpen(module: string) {
-  // M1.5：打开悬浮面板并切到该模块（panel 窗口还不存在）
-  console.info(`[prismbar] 左键：打开面板并切到 ${module}`)
-}
-
-function onToggle(module: string) {
-  // M2：该模块的 onToggle（计时模块 = 暂停/继续）
-  console.info(`[prismbar] 右键：${module} 的 onToggle`)
-}
 </script>
 
 <template>
-  <BarRail
-    :columns="columns"
-    :edge="edge"
-    :offline="offline"
-    @open="onOpen"
-    @toggle="onToggle"
-  />
+  <BarRail :columns="columns" :edge="edge" :tick-width="metrics.tickWidth" :offline="offline" />
 </template>

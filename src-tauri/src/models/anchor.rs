@@ -15,20 +15,31 @@ impl Edge {
     pub fn is_vertical(self) -> bool {
         matches!(self, Edge::Left | Edge::Right)
     }
+
+    /// 存配置时用的键片段。与 `serde` 的 lowercase 序列化保持一致，
+    /// 但显式写出来：配置键是对外契约，不该跟着派生宏改（ADR-011 §2.3）。
+    pub fn key(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Right => "right",
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+        }
+    }
 }
 
 /// 沿边长度下限（vpx）。低于 40 时进度分辨率粗于 1/8，右键目标也太小（ADR-011 §2.5）。
 pub const MIN_LENGTH: f64 = 40.0;
 /// 沿边长度上限占屏幕可用边长的比例（ADR-011 §5）。
 pub const MAX_LENGTH_RATIO: f64 = 0.9;
-/// 松手时距边小于这个距离（vpx）就吸附（ADR-003 §2.7）。
-pub const SNAP_DISTANCE_VPX: f64 = 1.0;
-/// 浮动态的离边距离保留到半 vpx：再细的精度换屏后没有意义，还会让 JSON 长出长小数。
-const INSET_STEP_VPX: f64 = 0.5;
 
 /// 窗口锚点：位置的唯一真相。不存绝对像素（AGENTS 铁律 11）。
 ///
-/// 厚度是派生量（`Σ barWidth + gap`，见 `models::layout`），**不在这里**：
+/// 只有 `edge`、`offset_ratio`、一个可选显示器和一个长度——**没有「离边距离」**：
+/// 柱体永远贴边，松手就吸附（ADR-003 §2.7）。曾经有过一个 `inset` 字段支持「浮在屏幕中间」，
+/// 实机用下来是负体验：用户拖开只是想换个位置，不希望柱体停在半空中。
+///
+/// 厚度是派生量（`Σ barWidth`，见 `models::layout`），**不在这里**：
 /// 模块增删会让它变，落盘就会产生需要同步的第二份真相（ADR-011 §3）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +48,6 @@ pub struct WindowAnchor {
     pub edge: Edge,
     /// 沿边位置比例，0..1，0.5 = 居中。
     pub offset_ratio: f64,
-    /// 离该边的距离（vpx）。0 = 贴边，> 0 = 浮动。
-    pub inset: f64,
     /// null = 主显示器。
     pub monitor_id: Option<String>,
     /// 沿边长度（vpx）——唯一需要用户调的尺寸。
@@ -50,7 +59,6 @@ impl Default for WindowAnchor {
         Self {
             edge: Edge::Right,
             offset_ratio: 0.5,
-            inset: 0.0,
             monitor_id: None,
             length: 90.0,
         }
@@ -74,7 +82,6 @@ impl WindowAnchor {
         Self {
             edge: self.edge,
             offset_ratio: finite_clamp(self.offset_ratio, 0.0, 1.0, 0.5),
-            inset: finite_at_least(self.inset, 0.0),
             monitor_id: self.monitor_id.clone(),
             length: finite_at_least(self.length, MIN_LENGTH),
         }
@@ -93,7 +100,7 @@ impl WindowAnchor {
     /// 由锚点 + 屏幕物理矩形 + 换算系数算出窗口物理矩形。
     ///
     /// `k = uiScale × dpr`，是 vpx → 物理像素的唯一换算（ADR-011 §2.2）。
-    /// `thickness_vpx` 来自当前柱布局（`Σ barWidth + gap`），不由锚点决定。
+    /// `thickness_vpx` 来自当前柱布局（`Σ barWidth`），不由锚点决定。
     pub fn rect(&self, screen: Rect, k: f64, thickness_vpx: f64) -> Rect {
         let a = self.normalized();
         let k = sanitize(k);
@@ -102,8 +109,6 @@ impl WindowAnchor {
         let length = to_px(a.length, k)
             .min(Self::along_max(screen, a.edge))
             .max(1);
-        // inset 不能用 `to_px`：它有「至少 1px」的下限，会把贴边态推开 1px
-        let inset = to_offset_px(a.inset, k);
 
         let (width, height) = if a.edge.is_vertical() {
             (thickness, length)
@@ -111,18 +116,18 @@ impl WindowAnchor {
             (length, thickness)
         };
 
+        // 贴着屏幕物理边缘，不留缝：柱体的外缘就是屏幕的外缘
         let x = match a.edge {
-            Edge::Left => screen.x + inset,
-            Edge::Right => screen.x + screen.width - width - inset,
+            Edge::Left => screen.x,
+            Edge::Right => screen.x + screen.width - width,
             Edge::Top | Edge::Bottom => offset_start(screen.x, screen.width, width, a.offset_ratio),
         };
         let y = match a.edge {
-            Edge::Top => screen.y + inset,
-            Edge::Bottom => screen.y + screen.height - height - inset,
+            Edge::Top => screen.y,
+            Edge::Bottom => screen.y + screen.height - height,
             Edge::Left | Edge::Right => offset_start(screen.y, screen.height, height, a.offset_ratio),
         };
 
-        // 浮动态也不能被推到屏幕外：inset 再大也只是贴到对面那条边
         Rect {
             x: x.clamp(screen.x, (screen.x + screen.width - width).max(screen.x)),
             y: y.clamp(screen.y, (screen.y + screen.height - height).max(screen.y)),
@@ -133,11 +138,10 @@ impl WindowAnchor {
 
     /// 松手吸附：按窗口矩形到四条边的距离选最近边，再把位置折算回锚点。
     ///
+    /// **永远吸附，不留浮动态**（ADR-003 §2.7）：拖开只是换个位置，不是"停在空中"。
     /// 只返回锚点、不碰窗口；换算成矩形仍走 `rect()`，保证「拖到哪」与「贴回哪」共用一套几何。
-    /// 距边不足 1 vpx 归零（贴边），否则保留半 vpx 精度的浮动偏移（ADR-003 §2.7）。
-    pub fn snapped_to(&self, rect: Rect, screen: Rect, k: f64) -> Self {
+    pub fn snapped_to(&self, rect: Rect, screen: Rect) -> Self {
         let base = self.normalized();
-        let k = sanitize(k);
 
         let gaps = [
             (rect.x - screen.x, Edge::Left),
@@ -167,19 +171,6 @@ impl WindowAnchor {
             }
         }
 
-        let gap = match edge {
-            Edge::Left => rect.x - screen.x,
-            Edge::Right => screen.x + screen.width - (rect.x + rect.width),
-            Edge::Top => rect.y - screen.y,
-            Edge::Bottom => screen.y + screen.height - (rect.y + rect.height),
-        };
-
-        let inset = if (gap as f64) < SNAP_DISTANCE_VPX * k {
-            0.0
-        } else {
-            snap_inset(gap as f64 / k)
-        };
-
         let offset_ratio = match edge {
             Edge::Left | Edge::Right => free_ratio(screen.y, screen.height, rect.height, rect.y),
             Edge::Top | Edge::Bottom => free_ratio(screen.x, screen.width, rect.width, rect.x),
@@ -188,7 +179,6 @@ impl WindowAnchor {
         Self {
             edge,
             offset_ratio,
-            inset,
             ..base
         }
     }
@@ -200,14 +190,6 @@ pub fn to_px(vpx: f64, k: f64) -> i32 {
         return 1;
     }
     ((vpx * k).round() as i32).max(1)
-}
-
-/// 偏移量（inset）的换算：可以是 0，不能有「至少 1px」的下限。
-fn to_offset_px(vpx: f64, k: f64) -> i32 {
-    if !vpx.is_finite() {
-        return 0;
-    }
-    (vpx * k).round().max(0.0) as i32
 }
 
 fn sanitize(k: f64) -> f64 {
@@ -226,10 +208,6 @@ fn free_ratio(start: i32, span: i32, size: i32, pos: i32) -> f64 {
         return 0.0;
     }
     ((pos - start) as f64 / free as f64).clamp(0.0, 1.0)
-}
-
-fn snap_inset(vpx: f64) -> f64 {
-    (vpx / INSET_STEP_VPX).round() * INSET_STEP_VPX
 }
 
 fn finite_clamp(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
@@ -292,30 +270,10 @@ mod tests {
 
     #[test]
     fn thickness_comes_from_layout_not_anchor() {
-        // 四条 3 vpx 柱 + 三个 2 vpx 间隙
-        let rect = WindowAnchor::default().rect(screen_1080p(), 1.0, 18.0);
-        assert_eq!(rect.width, 18);
-        assert_eq!(rect.x, 1920 - 18);
-    }
-
-    #[test]
-    fn inset_pushes_inward() {
-        let a = WindowAnchor {
-            inset: 12.0,
-            ..Default::default()
-        };
-        let rect = a.rect(screen_1080p(), 1.0, T);
-        assert_eq!(rect.x, 1920 - 3 - 12);
-    }
-
-    #[test]
-    fn huge_inset_clamps_window_inside_screen() {
-        let a = WindowAnchor {
-            inset: 5000.0,
-            ..Default::default()
-        };
-        let rect = a.rect(screen_1080p(), 1.0, T);
-        assert_eq!(rect.x, 0);
+        // 五条 3 vpx 柱、柱间无缝隙
+        let rect = WindowAnchor::default().rect(screen_1080p(), 1.0, 15.0);
+        assert_eq!(rect.width, 15);
+        assert_eq!(rect.x, 1920 - 15);
     }
 
     #[test]
@@ -386,13 +344,11 @@ mod tests {
     fn nan_fields_fall_back_to_defaults() {
         let a = WindowAnchor {
             offset_ratio: f64::NAN,
-            inset: f64::NEG_INFINITY,
             length: f64::NAN,
             ..Default::default()
         };
         let normalized = a.normalized();
         assert_eq!(normalized.offset_ratio, 0.5);
-        assert_eq!(normalized.inset, 0.0);
         assert_eq!(normalized.length, MIN_LENGTH);
     }
 
@@ -404,38 +360,40 @@ mod tests {
             width: 3,
             height: 90,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p(), 1.0);
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
         assert_eq!(snapped.edge, Edge::Right);
-        assert_eq!(snapped.inset, 0.0);
         assert!((snapped.offset_ratio - 0.5).abs() < 0.02);
     }
 
     #[test]
-    fn snap_treats_under_one_vpx_as_flush() {
-        // dpr 2 下离右边 1 物理像素 = 0.5 vpx：算贴边
+    fn snap_always_flushes_to_edge_even_from_screen_centre() {
+        // 拖到屏幕正中松开：仍然贴回最近边，不留在半空中
         let rect = Rect {
-            x: 1916,
+            x: 900,
             y: 495,
             width: 3,
             height: 90,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p(), 2.0);
-        assert_eq!(snapped.edge, Edge::Right);
-        assert_eq!(snapped.inset, 0.0);
+        let screen = screen_1080p();
+        let snapped = WindowAnchor::default().snapped_to(rect, screen);
+        // 竖直柱只有 90 长，在屏幕正中时上下两边（各 495）比左右两边近得多
+        assert_eq!(snapped.edge, Edge::Top);
+        assert_eq!(snapped.rect(screen, 1.0, T).y, 0);
     }
 
     #[test]
-    fn snap_keeps_float_offset_when_far_from_edge() {
-        // 离右边 60 px：保持浮动，inset 记成 60 vpx
+    fn snap_from_middle_picks_the_nearer_edge() {
+        // 偏左三分之二处：到左边的距离更短，应吸附到左边
         let rect = Rect {
-            x: 1857,
+            x: 400,
             y: 495,
             width: 3,
             height: 90,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p(), 1.0);
-        assert_eq!(snapped.edge, Edge::Right);
-        assert!((snapped.inset - 60.0).abs() < 0.51);
+        let screen = screen_1080p();
+        let snapped = WindowAnchor::default().snapped_to(rect, screen);
+        assert_eq!(snapped.edge, Edge::Left);
+        assert_eq!(snapped.rect(screen, 1.0, T).x, 0);
     }
 
     #[test]
@@ -446,7 +404,7 @@ mod tests {
             width: 90,
             height: 3,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p(), 1.0);
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
         assert_eq!(snapped.edge, Edge::Bottom);
         // 400 / (1920 - 90) = 0.219
         assert!((snapped.offset_ratio - 0.219).abs() < 0.01);
@@ -461,7 +419,7 @@ mod tests {
             width: 3,
             height: 90,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p(), 1.0);
+        let snapped = WindowAnchor::default().snapped_to(rect, screen_1080p());
         assert_eq!(snapped.edge, Edge::Top);
         assert_eq!(snapped.offset_ratio, 0.0);
     }
@@ -482,17 +440,11 @@ mod tests {
             height: 100,
         };
         assert_eq!(
-            WindowAnchor::default().snapped_to(rect, screen, 1.0).edge,
+            WindowAnchor::default().snapped_to(rect, screen).edge,
             Edge::Right
         );
-        assert_eq!(
-            anchor(Edge::Left).snapped_to(rect, screen, 1.0).edge,
-            Edge::Left
-        );
-        assert_eq!(
-            anchor(Edge::Top).snapped_to(rect, screen, 1.0).edge,
-            Edge::Top
-        );
+        assert_eq!(anchor(Edge::Left).snapped_to(rect, screen).edge, Edge::Left);
+        assert_eq!(anchor(Edge::Top).snapped_to(rect, screen).edge, Edge::Top);
     }
 
     #[test]
@@ -501,7 +453,7 @@ mod tests {
             let a = anchor(edge);
             let screen = screen_1080p();
             let rect = a.rect(screen, 1.0, T);
-            let snapped = a.snapped_to(rect, screen, 1.0);
+            let snapped = a.snapped_to(rect, screen);
             assert_eq!(snapped, a);
             assert_eq!(snapped.rect(screen, 1.0, T), rect);
         }
@@ -522,7 +474,7 @@ mod tests {
             width: 3,
             height: 90,
         };
-        let snapped = WindowAnchor::default().snapped_to(rect, screen, 1.0);
+        let snapped = WindowAnchor::default().snapped_to(rect, screen);
         assert_eq!(snapped.edge, Edge::Right);
         // 400 / (1080 - 90) = 0.404
         assert!((snapped.offset_ratio - 0.404).abs() < 0.01);
