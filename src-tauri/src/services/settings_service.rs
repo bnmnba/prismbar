@@ -75,7 +75,32 @@ impl SettingsStore {
             }
         };
 
-        Self { path, values }
+        Self { path, values }.migrated()
+    }
+
+    /// 入口处的一次性迁移：把 `timer.config` 里退役的键剥掉并立刻写回（ADR-004 §4）。
+    ///
+    /// 做在 `load` 而不是读路径上：`timer_config()` 会被 1Hz 调度反复调用，
+    /// 读接口不该有副作用；迁移只该发生一次，发生在最门口那一层。
+    fn migrated(mut self) -> Self {
+        let retired = match self.values.get(TIMER_CONFIG_KEY) {
+            Some(value) => match TimerConfig::from_stored(value) {
+                Ok((config, hits)) if !hits.is_empty() => {
+                    // 先写回再返回：写失败也不影响本次读出的正确性，下次启动会再试一遍
+                    if let Err(error) = self.set_timer_config(&config) {
+                        eprintln!("[prismbar] 计时配置迁移写回失败，本次仍按迁移结果生效：{error}");
+                    }
+                    hits
+                }
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+
+        if !retired.is_empty() {
+            eprintln!("[prismbar] timer.config 含退役键 {retired:?}，已剥掉并写回");
+        }
+        self
     }
 
     pub fn anchor(&self) -> Option<WindowAnchor> {
@@ -197,13 +222,16 @@ impl SettingsStore {
 
     /// 计时配置（`timer.config`）。没写过就是默认值；解析失败打日志并整份回默认——
     /// 与 `timer_state` 损坏回 `idle` 同一精神：宁可丢一次自定义，不可让应用起不来。
+    ///
+    /// 旧版存档里的退役键在 `load` 时已经剥过了，这里再走一遍 `from_stored` 是给
+    /// 手改过配置文件的情况兜底（`&self`，不写盘）。
     pub fn timer_config(&self) -> TimerConfig {
         let Some(value) = self.values.get(TIMER_CONFIG_KEY) else {
             return TimerConfig::default();
         };
 
-        match serde_json::from_value::<TimerConfig>(value.clone()) {
-            Ok(config) => config.normalized(),
+        match TimerConfig::from_stored(value) {
+            Ok((config, _retired)) => config,
             Err(error) => {
                 eprintln!("[prismbar] timer.config 解析失败，已回默认值：{error}");
                 TimerConfig::default()
@@ -354,6 +382,32 @@ mod tests {
         // 重新 load 一次：确认落盘的是这份配置，而不只是内存里的那份
         let dir = store.path.parent().expect("测试目录必有父级");
         assert_eq!(SettingsStore::load(dir).timer_config(), saved);
+    }
+
+    #[test]
+    fn legacy_timer_config_is_migrated_on_load() {
+        let dir = std::env::temp_dir().join("prismbar-settings-test-migrate");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("settings.json"),
+            serde_json::json!({
+                "timer.config": {
+                    "eyeReminderAtMinute": 20,
+                    "focusSeconds": 1800
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let store = SettingsStore::load(&dir);
+
+        // 用户改过的时长必须活着：删键不等于让人重设一遍番茄钟
+        assert_eq!(store.timer_config().focus_seconds, 1800);
+        // 退役键在入口处就被剥掉并写回，不会每次启动都再报一次
+        let text = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!text.contains("eyeReminderAtMinute"), "{text}");
     }
 
     #[test]

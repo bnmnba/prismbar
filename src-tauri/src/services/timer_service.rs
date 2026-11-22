@@ -21,14 +21,6 @@ pub struct TimerService {
 }
 
 impl TimerService {
-    pub fn new(clock: Clock) -> Self {
-        Self {
-            state: TimerState::default(),
-            today: TodayRounds::default(),
-            clock,
-        }
-    }
-
     /// 从磁盘恢复。存档里只有时刻，所以**没有派生值需要重算**——这正是那条约束的收益。
     ///
     /// 唯一要做的是校验自洽性：`running` 缺 `deadline_at`、`paused` 缺 `paused_at` 的存档
@@ -260,9 +252,10 @@ mod tests {
     use super::*;
 
     /// 时钟锚在固定时刻，测试里靠 `advance` 手动推进——不用真的睡。
+    /// 空存档走 `restore` 就是全新实例（`idle` + 今日 0），不必再留一个 `new`。
     fn service_at(unix: i64) -> TimerService {
         let clock = Clock::from_anchor(unix);
-        TimerService::new(clock)
+        TimerService::restore(TimerState::default(), TodayRounds::default(), clock)
     }
 
     fn config() -> TimerConfig {

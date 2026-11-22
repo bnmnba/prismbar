@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 三段时长共用同一个范围：1–120 分钟。分成三个范围只会多三条规则，
 /// 却没有任何一个场景需要"短休 5 分钟、专注 3 小时"这样的不对称。
@@ -162,7 +163,47 @@ impl Default for TimerConfig {
     }
 }
 
+/// 退役键：曾经合法存在过、现在不再读取的字段名（ADR-004 §4「删键的代价」）。
+///
+/// `deny_unknown_fields` 让"删一个键"等于"整份回默认"。这份清单是它唯一的开口：
+/// 读的时候剥掉它们再解析，写的时候永远不会再写出来。**拼错的键不在这里，仍然报错**——
+/// 清单只收那些真的在旧版本里写进过用户存档的名字。
+pub const RETIRED_KEYS: &[&str] = &["durationSeconds", "eyeReminderAtMinute"];
+
 impl TimerConfig {
+    /// 从存档值里读配置，返回 `(配置, 命中并剥掉的退役键)`。
+    ///
+    /// 两段式：先严格解析，成功就原样返回（正常路径零成本）；只有失败、且对象里确实
+    /// 躺着退役键时，才剥掉它们重试。这样"键名拼错"依旧报错，"键被删过"则能平滑迁移。
+    ///
+    /// 命中退役键说明存档是旧版写的，调用方应当把结果写回去，否则每次启动都要再剥一遍。
+    pub fn from_stored(value: &Value) -> Result<(Self, Vec<&'static str>), String> {
+        let strict_error = match serde_json::from_value::<Self>(value.clone()) {
+            Ok(config) => return Ok((config.normalized(), Vec::new())),
+            Err(error) => error,
+        };
+
+        let Some(object) = value.as_object() else {
+            return Err(strict_error.to_string());
+        };
+        let hits: Vec<&'static str> = RETIRED_KEYS
+            .iter()
+            .copied()
+            .filter(|key| object.contains_key(*key))
+            .collect();
+        if hits.is_empty() {
+            return Err(strict_error.to_string());
+        }
+
+        let mut stripped = object.clone();
+        for key in &hits {
+            stripped.remove(*key);
+        }
+        serde_json::from_value::<Self>(Value::Object(stripped))
+            .map(|config| (config.normalized(), hits.clone()))
+            .map_err(|error| format!("{error}（已剥掉退役键 {hits:?} 后仍无法解析）"))
+    }
+
     /// 夹取到合法范围，并把秒对齐到 60 的整倍。写入与读出两侧都调它。
     pub fn normalized(self) -> Self {
         Self {
@@ -235,11 +276,42 @@ mod tests {
     }
 
     #[test]
-    fn legacy_at_minute_key_is_rejected_into_reset() {
-        // 上一版存过 `eyeReminderAtMinute`。删键 + deny_unknown_fields 意味着老配置不再能解析，
-        // 读出来会整份回默认——这是刻意的取舍，写在 ADR-004 §4「删键的代价」里。
-        let error = serde_json::from_str::<TimerConfig>(r#"{"eyeReminderAtMinute": 20}"#).unwrap_err();
-        assert!(error.to_string().contains("eyeReminderAtMinute"));
+    fn retired_key_is_stripped_and_the_rest_survives() {
+        // 上一版存过 `eyeReminderAtMinute`。删键不等于让老配置整份作废——用户改过的
+        // 时长还得留着，退役键剥掉即可（ADR-004 §4）。
+        let (config, retired) = TimerConfig::from_stored(&serde_json::json!({
+            "eyeReminderAtMinute": 20,
+            "focusSeconds": 1800,
+            "longBreakInterval": 6
+        }))
+        .unwrap();
+
+        assert_eq!(retired, vec!["eyeReminderAtMinute"]);
+        assert_eq!(config.focus_seconds, 1800);
+        assert_eq!(config.long_break_interval, 6);
+        assert_eq!(config.eye_reminder_every_rounds, EYE_REMINDER_ROUNDS_DEFAULT);
+    }
+
+    #[test]
+    fn current_config_needs_no_migration() {
+        let value = serde_json::to_value(TimerConfig::default()).unwrap();
+        let (config, retired) = TimerConfig::from_stored(&value).unwrap();
+
+        assert!(retired.is_empty());
+        assert_eq!(config, TimerConfig::default());
+    }
+
+    #[test]
+    fn retired_key_stripping_does_not_cover_typos() {
+        // 退役键清单不是"忽略未知字段"：拼错的键仍然要报错，
+        // 否则"改了没生效"又会变成一个没有声音的 bug。
+        let error = TimerConfig::from_stored(&serde_json::json!({
+            "eyeReminderAtMinute": 20,
+            "focusMinute": 30
+        }))
+        .unwrap_err();
+
+        assert!(error.contains("focusMinute"), "{error}");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 |---|---|
 | 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**53 passed**）均通过（2026-11-22 20:50） |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**56 passed**）均通过（2026-11-22 21:20） |
 | 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
@@ -38,8 +38,9 @@
 - **`timer.config` 整份一个键**存在 `settings.json`（ADR-004 §4）。M2 建库时原样搬进 `settings` 表，键名不变。
 - **七个键**：三段时长（秒存、分显，须为 60 的整倍）、`longBreakInterval`、两个自动开关、`eyeReminderEveryRounds`。
 - **护眼挂在阶段切换上**（2026-11-22 第二次修订）：「每 N 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」。
-  原先的 `eyeReminderAtMinute`（专注第 M 分钟）已删除——那版会与阶段结束撞车，且带来"M 的上限跟着专注时长走"的跨字段耦合。
-  代价：老配置里若有该键，`deny_unknown_fields` 会让它整份回默认（ADR-004 §4「删键的代价」）。连带改了 **AGENTS 铁律 6**。
+  原先的 `eyeReminderAtMinute`（专注第 M 分钟）已删除——那版会与阶段结束撞车，且带来"M 的上限跟着专注时长走"的跨字段耦合。连带改了 **AGENTS 铁律 6**。
+- **退役键迁移（2026-11-22 21:20 补）**：`deny_unknown_fields` 让"删一个键 = 整份回默认"，而删的时候没剥旧键，实机第一次跑就撞上：本地存档仍带 `eyeReminderAtMinute`，启动即回默认，**每次读还各打一行错**，用户设过的 120s/60s/180s/间隔 2 全被盖成 25/5/15/4。
+  现在规则是"删键必须同时登记"：`TimerConfig::from_stored` 先严格解析、失败且确有退役键才剥掉重试，`SettingsStore::load` 在入口做一次性迁移并写回。清单只收真写进过存档的名字，**拼错的键仍报错**（ADR-004 §4）。顺手删掉只有测试在用的 `TimerService::new`（空存档走 `restore` 就是新实例），编译零告警。
   遮屏本体属 M4，现在只存轮次，设置页那句 note 已直说。
 - **范围的唯一权威在 Rust**（`models/timer.rs` 的 `normalized()`）。前端不夹取，写什么由返回值回填——输入 200 分钟会变成 120。
 - **`deny_unknown_fields`**：拼错的键直接报错，不静默忽略。
