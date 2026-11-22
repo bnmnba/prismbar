@@ -8,6 +8,8 @@ import {
   UI_SCALE_MIN,
   UI_SCALE_STEP,
 } from '../../services/uiService'
+import { getTimerConfig, updateTimerConfig } from '../../services/timerService'
+import type { ConfigValues } from '../../services/timerService'
 import { clampColumns, idleSpec } from './barSpec'
 
 /**
@@ -20,7 +22,7 @@ export const PREFS_MODULE_ID = 'prefs'
 
 /**
  * 设置页里的一项。宿主只认 `kind`，不认识具体模块——
- * 度量类走 `ui_*` 命令、启动项走 `app_*` 命令，都是宿主自己的能力。
+ * 度量类走 `ui_*` 命令、启动项走 `app_*` 命令、模块配置走它自己声明的那对函数。
  */
 export type SettingItem =
   | { kind: 'text'; label: string; value: string }
@@ -30,11 +32,37 @@ export type SettingItem =
   | { kind: 'guard-width'; label: string; min: number; max: number; note: string }
   | { kind: 'autostart'; label: string; note: string }
   | { kind: 'version'; label: string }
+  /** 时长：界面编辑分钟，存储是秒（ADR-004 §4） */
+  | { kind: 'minutes'; label: string; key: string; note: string | null }
+  /** 整数个 */
+  | { kind: 'count'; label: string; key: string; note: string | null }
+  /**
+   * 一句话里嵌几个可编辑数字：`template` 里的 `{0}` `{1}` 依次对应 `fields`。
+   * 护眼提醒就是这种——「每 {0} 个番茄钟的第 {1} 分钟，看远处 20 秒」，
+   * 数字可改、句子不动，文案才不会与实际调度脱钩。
+   */
+  | { kind: 'inline'; label: string; template: string; fields: string[]; note: string | null }
+
+/**
+ * 模块配置的读写。宿主持有的只是"一份字典 + 两个函数"：
+ * 不认识字段名、不夹取范围——范围的唯一权威在 Rust（ADR-004 §4）。
+ */
+export interface ModuleConfig {
+  load: () => Promise<ConfigValues>
+  save: (next: ConfigValues) => Promise<ConfigValues>
+}
+
+export interface ModuleSettingsPage {
+  items: SettingItem[]
+  /** `null` = 这一页没有可改的模块配置（应用设置那页走各自的 `ui_*` / `app_*`） */
+  config: ModuleConfig | null
+  note: string | null
+}
 
 export interface ModuleEntry {
   id: string
   name: string
-  /** 面板列表里的一行说明 */
+  /** 面板列表里的一行说明。**不写具体分钟数**——那些值用户能改，写死就会自相矛盾 */
   summary: string
   /** 清单 `removable`：内置模块为 false（可隐藏、可排序，不可删除） */
   removable: boolean
@@ -46,7 +74,7 @@ export interface ModuleEntry {
   /** 运行页；`null` = 作者没做，点击柱条落到设置页 */
   runPage: { note: string | null } | null
   /** 设置页；`null` = 作者没做，「我的」里那一行就没有 `›` */
-  settingsPage: { items: SettingItem[]; note: string | null } | null
+  settingsPage: ModuleSettingsPage | null
 }
 
 /**
@@ -59,7 +87,7 @@ export const MODULES: ModuleEntry[] = [
   {
     id: 'timer',
     name: '番茄钟',
-    summary: '专注 25 分钟，短休 5 分钟；护眼提醒是它的一项设置',
+    summary: '专注、短休、长休三段循环；护眼提醒按番茄钟的节奏触发',
     removable: false,
     bar: { renders: true, width: 3, pin: null },
     tab: true,
@@ -72,15 +100,30 @@ export const MODULES: ModuleEntry[] = [
       paused: false,
       revision: 1,
     },
-    runPage: { note: null },
+    runPage: {
+      note: '计时状态机（M2）落地前，这三项是样本数据。设置页里的时长已经真实保存。',
+    },
     settingsPage: {
       items: [
-        { kind: 'text', label: '专注', value: '25 分钟' },
-        { kind: 'text', label: '短休', value: '5 分钟' },
-        { kind: 'text', label: '长休', value: '15 分钟' },
-        { kind: 'text', label: '护眼提醒', value: '每 20 分钟，看远处 20 秒' },
+        { kind: 'minutes', label: '专注', key: 'focusSeconds', note: '1–120 分钟。' },
+        { kind: 'minutes', label: '短休', key: 'shortBreakSeconds', note: '1–120 分钟。' },
+        {
+          kind: 'count',
+          label: '每几个番茄长休',
+          key: 'longBreakInterval',
+          note: '完整走完这么多个专注才进一次长休（1–12）。跳过的不计。',
+        },
+        { kind: 'minutes', label: '长休', key: 'longBreakSeconds', note: '1–120 分钟。' },
+        {
+          kind: 'inline',
+          label: '护眼提醒',
+          template: '每 {0} 个番茄钟的第 {1} 分钟，看远处 20 秒',
+          fields: ['eyeReminderEveryRounds', 'eyeReminderAtMinute'],
+          note: '提醒落在专注阶段内部：第几分钟不能超过专注时长，改专注时长会把它一起夹下来。',
+        },
       ],
-      note: '护眼是番茄钟的附带功能，跟着它一起开关；这些值在计时核心（M2）落地后可以改。',
+      config: { load: getTimerConfig, save: updateTimerConfig },
+      note: '改这里只影响下一次开始，不打断正在走的那一段。自动开始下一阶段、声音、延后随 M3 / M4 接。',
     },
   },
   {
@@ -130,6 +173,7 @@ export const MODULES: ModuleEntry[] = [
         },
         { kind: 'version', label: '版本' },
       ],
+      config: null,
       note: '这一页只管壳自己的表现。装了什么模块去「我的」，退出也在那一页底部。',
     },
   },

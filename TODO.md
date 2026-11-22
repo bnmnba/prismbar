@@ -7,16 +7,18 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **M1.5 面板骨架 + 应用设置模块完成**（兜底柱并入应用设置、两个柱宽分开、缩放可写、开机启动、置顶重申）；下一步是装 / 删 / 排序与 iframe |
+| 阶段 | **M1.5 面板骨架 + 应用设置模块完成**，并已开工 M2 的**配置块**（`timer.config` 可读写，番茄钟设置页五个值能真实修改）；下一步是 M2 状态机与持久化 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo check`、`cargo test`（28 passed）均通过（2026-11-22 17:40） |
-| 未验 | 设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起（本轮修了拖动抢点击，需实机点一次） |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**36 passed**）均通过（2026-11-22 19:10） |
+| 未验 | 番茄钟五个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起（本轮修了拖动抢点击，需实机点一次） |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
 
 ## 一之二、本轮交接（新会话先读这段）
 
-本轮（应用设置模块）已完成并双绿、**尚未提交**：
+本轮两件事，均双绿、**尚未提交**：
+
+**A. 应用设置模块**
 
 - **兜底柱改成应用设置的柱**：模块 id `prefs`，`edge-guard` 这个名字不再存在。它 `removable:false` + `bar.renders:true` + `bar.pin:"last"` + `panel.run:false` + `panel.tab:false`，宿主不认识这个 id（ADR-002 §2.12）。
 - **两个柱宽分开**：`bar.tickWidth`（2–6，全局）与 `bar.guardWidth`（2–12，按「屏幕 × 边」各存）。默认都是 2，但改一个不动另一个（ADR-003 §2.4.2）。
@@ -31,7 +33,18 @@
   将来标题栏再添按钮不必靠记性），`×` 另加 `@pointerdown.stop` 兜一层。
   顺手把 `@click="closePanel"` 换成带 `try/catch` 的 `close()`：之前 invoke 失败是 unhandled rejection，日志里什么都看不到。
 
-接手第一件事：`pnpm tauri dev`，点最外那条柱 → 应直接进「应用设置」页；调虚拟像素 1.0 → 1.5，看柱体是否变粗、面板是否变大；「我的」里两行的 `›` 是否都在。四步任何一步不对，先看 `PanelView.vue` 的 `Page` 联合与 `openRun()` 的落点分支。
+**B. M2 配置块（番茄钟的可改值）**
+
+- **`timer.config` 整份一个键**存在 `settings.json`（ADR-004 §4）。M2 建库时原样搬进 `settings` 表，键名不变。
+- **八个键**：三段时长（秒存、分显，须为 60 的整倍）、`longBreakInterval`、两个自动开关、`eyeReminderEveryRounds` + `eyeReminderAtMinute`。
+- **护眼不再是独立周期**：「每 N 个番茄钟的第 M 分钟，看远处 20 秒」。`M` 的上限是专注分钟数，改专注时长会把它一起夹下来。
+  这条推翻了 ADR-004 §8 原"按自己的周期独立跑"，连带改了 **AGENTS 铁律 6**。
+- **范围的唯一权威在 Rust**（`models/timer.rs` 的 `normalized()`）。前端不夹取，写什么由返回值回填——输入 200 分钟会变成 120。
+- **`deny_unknown_fields`**：拼错的键直接报错，不静默忽略。
+- **界面**：时长与个数是直接键入的框（不用 `type=number`，它的 spinner 与滚轮在这个尺寸里只会误触）；护眼是一句话里嵌两个框——
+  句子不动、只有数字可改，文案与调度才不会脱钩。
+
+接手第一件事：`pnpm tauri dev`，点最外那条柱 → 应直接进「应用设置」页；「我的」里点番茄钟那一行的 `›` → 改专注 25 → 200，退出再进，应显示 120 且重启后还在；把专注改成 15，护眼的"第 20 分钟"应变成 15。四步任何一步不对，先看 `PanelView.vue` 的 `commitField` 与 `models/timer.rs` 的 `normalized`。
 
 ## 二、可立即推进
 
@@ -41,8 +54,8 @@
      （现在这三件事在「我的」页里还没有按钮——`MODULES` 是样本数据，做了管理动作也是假动作）
    - iframe 沙箱 + `postMessage` RPC + `permissions` 白名单 + `bar.onToggle`
    - 模块清单接上后替换 `src/modules/host/demoModules.ts` 整块；`removable` / `bar` / `panel` 三组字段按 ADR-002 §2.6 校验
-2. **M2 计时核心**（ADR-004 / ADR-007）：`timer_*` 命令 + SQLite + 恢复语义；`bar_set_spec` 通路。
-   番茄钟设置页里那四个只读项（专注 / 短休 / 长休 / 护眼提醒）届时变成可改。
+2. **M2 计时核心**（ADR-004 / ADR-007）：**配置块已完成**（`timer_get_config` / `timer_update_config` + `timer.config`）。剩下状态机六个操作、SQLite 三表、恢复语义、`bar_set_spec` 通路、ADR-004 §10 的 7 项测试。
+   状态机第一件事是读 `store.timer_config()` 拿时长——配置这一半不用返工。
 3. **装饰层 `frame`**：`edge-strip` 已随细条做完，`frame` 等真有模块需要时再实现。
 4. **应用设置还差的两项**（ADR-002 §2.12 暂不列）：打开数据目录（要 `opener` 能力）、恢复默认（只在真有人要求时加，它会一键抹掉调好的兜底宽度）。
 
@@ -60,7 +73,9 @@
 | 置顶挡不住独占全屏与 UAC | 重申只解决"被另一个 TOPMOST 抢到上面" | 无边框全屏的游戏/播放器**会被柱体盖住**，这是"始终可见"的代价 |
 | 面板不随缩放缩小 | `k_panel = max(uiScale, 1) × dpr` | 设计如此：面板是文字，0.6 时字号只剩 7.2 CSS px |
 | hover 提亮 | `.column:hover { filter: brightness(1.2) }` | 柱窗口不被激活时 Chromium 的 hover 更新不可靠，需真实鼠标确认；无效就改"常亮 + 点击闪一下" |
-| `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*`），等 SQLite 落地再统一 |
+| `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*` / `timer_*`），等 SQLite 落地再统一 |
+| 番茄钟运行页三项是样本数据 | `已过 38%` / `阶段 focus` / 柱体 `fill 0.38` 写死在 `demoModules.ts` | 状态机（M2）落地后换成 `timer_get_state`；运行页已有一句话说明这一点 |
+| 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 模块系统接上后换成 iframe RPC；`items` 声明结构不用变，只换这两个函数从哪来 |
 | 吃掉屏幕边缘 2 vpx | 主动接受 | 位置选择交给用户；兜底柱的设置项里已有一句说明 |
 
 ## 四、未决
@@ -73,8 +88,10 @@
 6. 面板已开在某模块的**设置页**时，再点那一条柱：收起（现状），还是切回该模块的运行页？两种都能解释成"我要用它"，等真实用一轮再定。
 7. 横向贴边（上/下边）时，点中位置容易落在最外那条柱上。合并成应用设置后"点开设置"不再算意外，但"想点番茄钟却开了设置"仍是真风险，等真实用一轮看要不要把它从命中里排掉。
 8. 置顶重申要不要给"全屏时让位"的反向偏好？它需要全屏检测（SetWinEventHook 不够，要判前台窗口是否覆盖整块屏），属 M4 的范围。
+9. 护眼提醒的 `eyeReminderAtMinute` 允许等于专注分钟数，此时提醒与阶段结束会撞在一起。要不要把上限收到 `focusMinutes - 1`（强制留缓冲）？等 M4 真的做触发时用一轮再定。
 
 ## 五、文档欠账
 
 1. `docs/彩虹柱 V0.1 技术方案与开源拆解.md` 是初版基线，部分内容已被 ADR 取代；只做"冲突时以 ADR 为准"的声明，不回头重写全文。
 2. 每个 ADR 里的"未决"小节在决定后要并入正文，不留悬空条目。
+3. `GLOSSARY-术语表.md` 还有三处落后于代码，与本轮无关，单独清：§2「间隙 `gap`」（柱间已无缝隙）、§4「浮动 / 离边距离 `inset`」（字段已从 `WindowAnchor` 删除）、§5「厚度 = `Σ barWidth + gap × (柱数 − 1)`」（现为 `Σ barWidth`）。

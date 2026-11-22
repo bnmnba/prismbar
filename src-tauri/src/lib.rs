@@ -71,6 +71,8 @@ pub fn run() {
             commands::system::app_exit,
             commands::system::app_get_autostart,
             commands::system::app_set_autostart,
+            commands::timer::timer_get_config,
+            commands::timer::timer_update_config,
             commands::window::window_get_anchor,
             commands::window::window_set_anchor,
             commands::window::window_snap,

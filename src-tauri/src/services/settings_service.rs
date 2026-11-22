@@ -1,4 +1,5 @@
 use crate::models::anchor::{Edge, WindowAnchor};
+use crate::models::timer::TimerConfig;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,6 +9,8 @@ const ANCHOR_KEY: &str = "window.anchor";
 const UI_SCALE_KEY: &str = "ui.scale";
 const TICK_WIDTH_KEY: &str = "bar.tickWidth";
 const GUARD_WIDTH_KEY: &str = "bar.guardWidth";
+/// 整份计时配置存一个键（ADR-004 §4）：一次读、一次写，不拆成每字段一条。
+const TIMER_CONFIG_KEY: &str = "timer.config";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -184,6 +187,33 @@ impl SettingsStore {
         Ok(vpx)
     }
 
+    /// 计时配置（`timer.config`）。没写过就是默认值；解析失败打日志并整份回默认——
+    /// 与 `timer_state` 损坏回 `idle` 同一精神：宁可丢一次自定义，不可让应用起不来。
+    pub fn timer_config(&self) -> TimerConfig {
+        let Some(value) = self.values.get(TIMER_CONFIG_KEY) else {
+            return TimerConfig::default();
+        };
+
+        match serde_json::from_value::<TimerConfig>(value.clone()) {
+            Ok(config) => config.normalized(),
+            Err(error) => {
+                eprintln!("[prismbar] timer.config 解析失败，已回默认值：{error}");
+                TimerConfig::default()
+            }
+        }
+    }
+
+    /// 写回夹取、秒对齐之后的计时配置，返回最终生效的那份。
+    pub fn set_timer_config(&mut self, config: &TimerConfig) -> Result<TimerConfig, String> {
+        let config = config.clone().normalized();
+        let value =
+            serde_json::to_value(&config).map_err(|e| format!("计时配置序列化失败：{e}"))?;
+
+        self.values.insert(TIMER_CONFIG_KEY.to_string(), value);
+        self.flush()?;
+        Ok(config)
+    }
+
     /// 原子写：先写临时文件再改名，避免中途断电留下半个 JSON。
     fn flush(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
@@ -245,5 +275,36 @@ mod tests {
         assert_eq!(store.tick_width(), 6.0);
         // 两个宽度互不联动（ADR-003 §2.4.2）
         assert_eq!(store.guard_width(None, Edge::Right).0, GUARD_WIDTH_DEFAULT);
+    }
+
+    #[test]
+    fn timer_config_round_trips_through_disk() {
+        let mut store = store("timer");
+        assert_eq!(store.timer_config(), TimerConfig::default());
+
+        let saved = store
+            .set_timer_config(&TimerConfig {
+                focus_seconds: 1800,
+                long_break_interval: 6,
+                eye_reminder_at_minute: 10,
+                ..TimerConfig::default()
+            })
+            .unwrap();
+        assert_eq!(saved.focus_seconds, 1800);
+
+        // 重新 load 一次：确认落盘的是这份配置，而不只是内存里的那份
+        let dir = store.path.parent().expect("测试目录必有父级");
+        assert_eq!(SettingsStore::load(dir).timer_config(), saved);
+    }
+
+    #[test]
+    fn broken_timer_config_falls_back_to_default() {
+        let mut store = store("timer-broken");
+        store
+            .values
+            .insert(TIMER_CONFIG_KEY.to_string(), serde_json::json!("不是对象"));
+
+        // 不 panic、不返回半份配置：整份回默认（ADR-004 §4）
+        assert_eq!(store.timer_config(), TimerConfig::default());
     }
 }

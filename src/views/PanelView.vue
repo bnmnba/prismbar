@@ -5,7 +5,11 @@ import type { UnlistenFn } from '@tauri-apps/api/event'
 import { getVersion } from '@tauri-apps/api/app'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { MODULES, TAB_MODULES } from '../modules/host/demoModules'
-import type { SettingItem as ModuleSettingItem } from '../modules/host/demoModules'
+import type {
+  ModuleSettingsPage,
+  SettingItem as ModuleSettingItem,
+} from '../modules/host/demoModules'
+import type { ConfigValues } from '../services/timerService'
 import { closePanel, takePanelRequest } from '../services/panelService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
@@ -58,13 +62,26 @@ const tenVpxPhysical = computed(() =>
  */
 interface Row {
   label: string
-  kind: 'text' | 'readonly' | 'version' | 'autostart' | 'scale' | 'width'
+  kind:
+    | 'text'
+    | 'readonly'
+    | 'version'
+    | 'autostart'
+    | 'scale'
+    | 'width'
+    | 'minutes'
+    | 'count'
+    | 'inline'
   value: string | null
   note: string | null
   min: number
   max: number
   step: number
   widthKind: 'tick' | 'guard' | null
+  /** 配置键。`minutes` / `count` 用这一个；`inline` 用下面的 `fields` */
+  key: string | null
+  template: string | null
+  fields: string[]
 }
 
 function toRow(item: ModuleSettingItem): Row {
@@ -77,6 +94,9 @@ function toRow(item: ModuleSettingItem): Row {
     max: 0,
     step: 0,
     widthKind: null,
+    key: null,
+    template: null,
+    fields: [],
   }
 
   switch (item.kind) {
@@ -90,6 +110,18 @@ function toRow(item: ModuleSettingItem): Row {
       return { ...base, kind: 'autostart', note: item.note }
     case 'scale':
       return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: item.note }
+    case 'minutes':
+      return { ...base, kind: 'minutes', key: item.key, note: item.note }
+    case 'count':
+      return { ...base, kind: 'count', key: item.key, note: item.note }
+    case 'inline':
+      return {
+        ...base,
+        kind: 'inline',
+        template: item.template,
+        fields: item.fields,
+        note: item.note,
+      }
     case 'tick-width':
       return {
         ...base,
@@ -115,6 +147,99 @@ const rows = computed<Row[]>(() =>
   (currentModule.value?.settingsPage?.items ?? []).map(toRow),
 )
 
+/**
+ * 当前设置页的模块配置。`null` = 这一页没有可改的配置（应用设置那页），
+ * 或者还没读回来。宿主持有的就是这份字典，不认识里面任何一个字段。
+ */
+const configValues = ref<ConfigValues | null>(null)
+
+/** 进设置页时读一次。每次都读——配置只有用户自己能改，缓存只会多一份可能过期的真相。 */
+async function loadConfig(settingsPage: ModuleSettingsPage | null) {
+  const config = settingsPage?.config ?? null
+  if (config === null) {
+    configValues.value = null
+    return
+  }
+
+  try {
+    configValues.value = await config.load()
+  } catch (error) {
+    console.error('[prismbar] 读取模块配置失败', error)
+    configValues.value = null
+  }
+}
+
+/** 输入框里显示的文本：时长按分钟，其余按原值。 */
+function fieldText(row: Row, configKey: string): string {
+  const value = configValues.value?.[configKey]
+  if (typeof value !== 'number') return ''
+  return String(row.kind === 'minutes' ? Math.round(value / 60) : value)
+}
+
+/**
+ * 提交一个输入框。空值或非数字不写盘，把框还原成当前值——
+ * 那不是"悄悄兜底"，是"这次输入无效，什么也不该发生"。
+ *
+ * 越界交给 Rust 夹取，返回值回填：输入 200 分钟，框里会变成 120。
+ */
+async function commitField(row: Row, configKey: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const config = currentModule.value?.settingsPage?.config ?? null
+  const values = configValues.value
+  if (config === null || values === null || configKey === '') return
+
+  // 空串要先挡住：`Number('')` 是 0，否则清空输入框会被当成"时长 0"提交上去
+  const raw = input.value.trim()
+  const parsed = raw === '' ? Number.NaN : Number(raw)
+  if (!Number.isFinite(parsed)) {
+    input.value = fieldText(row, configKey)
+    return
+  }
+
+  // 分钟在存储里是秒（ADR-004 §4）；个数与"第几分钟"原样传
+  const stored = row.kind === 'minutes' ? parsed * 60 : parsed
+
+  busy.value = true
+  try {
+    configValues.value = await config.save({ ...values, [configKey]: stored })
+    input.value = fieldText(row, configKey)
+  } catch (error) {
+    console.error('[prismbar] 保存模块配置失败', error)
+    input.value = fieldText(row, configKey)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** `inline` 行的一段：要么是一段文字，要么是第几个输入框。 */
+interface TemplatePart {
+  text: string | null
+  index: number | null
+}
+
+/** 把「每 {0} 个番茄钟的第 {1} 分钟」切成文字与占位。 */
+function templateParts(template: string): TemplatePart[] {
+  const parts: TemplatePart[] = []
+  const pattern = /\{(\d+)\}/g
+  let cursor = 0
+  let match: RegExpExecArray | null
+
+  while ((match = pattern.exec(template)) !== null) {
+    if (match.index > cursor) {
+      parts.push({ text: template.slice(cursor, match.index), index: null })
+    }
+    parts.push({ text: null, index: Number(match[1]) })
+    cursor = match.index + match[0].length
+  }
+
+  if (cursor < template.length) parts.push({ text: template.slice(cursor), index: null })
+  return parts
+}
+
+function inlineKey(row: Row, part: TemplatePart): string {
+  return row.fields[part.index ?? 0] ?? ''
+}
+
 /** 这一行当前的值。两个柱宽各取各的，互不联动（ADR-003 §2.4.2）。 */
 function currentValue(widthKind: 'tick' | 'guard' | null): number {
   return Math.round(widthKind === 'guard' ? metrics.value.guardWidth : metrics.value.tickWidth)
@@ -127,6 +252,7 @@ function openRun(moduleId: string) {
   // 点它那条柱本来就想调设置，给一页"暂无该页面"没用。
   if (module && module.runPage === null && module.settingsPage !== null) {
     page.value = { kind: 'settings', moduleId }
+    void loadConfig(module.settingsPage)
     return
   }
 
@@ -138,10 +264,12 @@ function openSettings(moduleId: string) {
   // 没有设置页的模块不可进（「我的」里那一行也没有 `›`）
   if (!module || module.settingsPage === null) return
   page.value = { kind: 'settings', moduleId }
+  void loadConfig(module.settingsPage)
 }
 
 function openMine() {
   page.value = { kind: 'mine' }
+  configValues.value = null
 }
 
 /** 三个度量项共用一个步进器：命令不同，读回来的都是全量 metrics。 */
@@ -400,8 +528,59 @@ function onKeydown(event: KeyboardEvent) {
               </span>
             </template>
 
+            <!-- 时长：直接键入。越界由 Rust 夹取，回填的是最终生效值 -->
+            <template v-else-if="row.kind === 'minutes'">
+              <span class="field-group">
+                <input
+                  class="field"
+                  type="text"
+                  inputmode="numeric"
+                  :value="fieldText(row, row.key ?? '')"
+                  :disabled="busy || configValues === null"
+                  @change="commitField(row, row.key ?? '', $event)"
+                />
+                <span class="field-unit">分钟</span>
+              </span>
+              <span v-if="row.note" class="setting-note">{{ row.note }}</span>
+            </template>
+
+            <template v-else-if="row.kind === 'count'">
+              <span class="field-group">
+                <input
+                  class="field"
+                  type="text"
+                  inputmode="numeric"
+                  :value="fieldText(row, row.key ?? '')"
+                  :disabled="busy || configValues === null"
+                  @change="commitField(row, row.key ?? '', $event)"
+                />
+                <span class="field-unit">个</span>
+              </span>
+              <span v-if="row.note" class="setting-note">{{ row.note }}</span>
+            </template>
+
+            <!-- 一句话里嵌数字：句子的字不动，只有框里的数可改。
+                 这样文案与调度不会脱钩——不是让用户自由写一句"每 20 分钟" -->
+            <template v-else-if="row.kind === 'inline'">
+              <p class="sentence">
+                <template v-for="(part, index) in templateParts(row.template ?? '')" :key="index">
+                  <span v-if="part.text !== null">{{ part.text }}</span>
+                  <input
+                    v-else
+                    class="field is-inline"
+                    type="text"
+                    inputmode="numeric"
+                    :value="fieldText(row, inlineKey(row, part))"
+                    :disabled="busy || configValues === null"
+                    @change="commitField(row, inlineKey(row, part), $event)"
+                  />
+                </template>
+              </p>
+              <span v-if="row.note" class="setting-note">{{ row.note }}</span>
+            </template>
+
             <!-- 两个柱宽：各管一处，互不联动 -->
-            <template v-else>
+            <template v-else-if="row.kind === 'width'">
               <span class="stepper">
                 <button
                   type="button"
@@ -720,6 +899,54 @@ function onKeydown(event: KeyboardEvent) {
 
 .setting-note.is-warn {
   color: var(--alert);
+}
+
+/* 可直接键入的数字框。不用 type=number：它的 spinner 与滚轮改值在这个尺寸里只会误触 */
+.field-group {
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--vpx));
+}
+
+.field {
+  width: calc(46 * var(--vpx));
+  padding: calc(2 * var(--vpx)) calc(4 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--panel-fg);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 嵌在句子里的框：窄一点，"20" 这种两位数要放得下，且与文字同一行 */
+.field.is-inline {
+  width: calc(30 * var(--vpx));
+  margin: 0 calc(2 * var(--vpx));
+  vertical-align: middle;
+}
+
+.field:focus {
+  outline: none;
+  border-color: var(--phase-focus);
+}
+
+.field:disabled {
+  color: var(--panel-fg-dim);
+  cursor: default;
+  opacity: 0.5;
+}
+
+.field-unit {
+  color: var(--panel-fg-dim);
+  font-size: calc(11 * var(--vpx));
+}
+
+/* 一行里的一句话：block 而不是 flex，文字才能自然折行（flex 会只在占位之间断） */
+.sentence {
+  flex: 1 1 100%;
+  margin: 0;
+  line-height: 2;
 }
 
 /* 10 vpx 的尺子：一块实心 + 一条柱体示意，都是 vpx，跟着缩放一起变 */
