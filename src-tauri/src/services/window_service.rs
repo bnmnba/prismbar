@@ -530,8 +530,8 @@ where
 // 柱体创建时就是 TOPMOST，层级不会自己掉；但另一个 TOPMOST 窗口后激活、
 // 或 shell 弹层冒出来时，会短暂压在上面。
 //
-// 快路径是前台事件钩子，兜底是 1 Hz 超时：钩子可能装不上、事件可能在跨桌面
-// 切换时丢失，兜底把"被压住"的时长封在 1 秒内。两条路径共用同一判据
+// 快路径是前台事件钩子，兜底是 2 Hz 超时：钩子可能装不上、事件可能在跨桌面
+// 切换时丢失，兜底把"被压住"的时长封在 0.5 秒内。两条路径共用同一判据
 // is_covered——判据为否时不动 z-order，所以兜底不会比事件路径更激进。
 // ---------------------------------------------------------------------------
 
@@ -539,8 +539,11 @@ where
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// 兜底检查周期（毫秒）：柱体被压住最多这么久就该回到 TOPMOST 带顶。
+///
+/// 0.5 秒是肉眼可感的界限：1 秒时"被压住"会看得出停顿，而每次超时只做一次
+/// z-order 判据查询（判据为否不碰窗口），翻倍到 2 Hz 的代价可以忽略。
 #[cfg(windows)]
-const TOPMOST_RECHECK_MS: u32 = 1000;
+const TOPMOST_RECHECK_MS: u32 = 500;
 
 #[cfg(windows)]
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -550,7 +553,7 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 #[cfg(windows)]
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 
-/// 起一条线程盯前台变化，被压住就把柱窗口挪回最上层；另有 1 Hz 兜底。
+/// 起一条线程盯前台变化，被压住就把柱窗口挪回最上层；另有 2 Hz 兜底。
 ///
 /// 线程活到进程结束，只在有事件或每 `TOPMOST_RECHECK_MS` 醒一次。只对 `bar` 窗口调用。
 #[cfg(windows)]
@@ -602,7 +605,7 @@ unsafe fn run_foreground_hook() {
     };
     if hook.is_null() {
         // 钩子装不上时兜底仍然有效：下面的循环不依赖钩子。
-        eprintln!("[prismbar] 安装前台事件钩子失败，置顶改由每秒兜底检查维持");
+        eprintln!("[prismbar] 安装前台事件钩子失败，置顶改由 0.5 秒兜底检查维持");
     }
 
     // SAFETY: msg 是本函数的局部变量，由系统填充。
@@ -652,7 +655,7 @@ unsafe fn run_foreground_hook() {
     }
 }
 
-/// 柱体被压住就挪回 TOPMOST 带顶。事件回调与 1 Hz 兜底共用这一条路径。
+/// 柱体被压住就挪回 TOPMOST 带顶。事件回调与 2 Hz 兜底共用这一条路径。
 #[cfg(windows)]
 fn reassert_topmost() {
     use windows_sys::Win32::Foundation::HWND;
@@ -704,7 +707,7 @@ unsafe extern "system" fn foreground_hook(
 
 /// 柱窗口是否被别的窗口盖住：沿 z-order 往前找，有可见、未最小化、与柱体相交的就算。
 ///
-/// 判据为否时不动 z-order：正常使用时柱体在最上层，1 Hz 兜底只多一次空遍历。
+/// 判据为否时不动 z-order：正常使用时柱体在最上层，2 Hz 兜底只多一次空遍历。
 #[cfg(windows)]
 unsafe fn is_covered(bar: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::Foundation::RECT;

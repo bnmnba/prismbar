@@ -85,10 +85,6 @@ function onPointerDown(event: PointerEvent) {
   -webkit-user-select: none;
 }
 
-.rail.is-offline {
-  box-shadow: inset 0 0 0 calc(1 * var(--vpx)) var(--alert);
-}
-
 /*
  * 竖向用 column-reverse：DOM 里第一个 tick 是起点，落到屏幕下方；
  * 横向用 row：起点在左。两个方向的「进度从 0 长到满」都不需要额外分支。
@@ -238,6 +234,11 @@ function onPointerDown(event: PointerEvent) {
   background: var(--phase-idle);
 }
 
+/* 计时柱：独立色相，理由见 tokens.css 里 --tone-deadline 的注释（ADR-013 §3） */
+.column[data-tone='deadline'] .fill {
+  background: var(--tone-deadline);
+}
+
 .column:hover {
   filter: brightness(1.2);
 }
@@ -281,5 +282,24 @@ function onPointerDown(event: PointerEvent) {
 
 .is-bottom .strip {
   top: 0;
+}
+
+/*
+ * IPC 断开（ADR-003 §2.2）：整条柱退成「未开始」的灰，**不画红框**。
+ *
+ * 柱只有 2–6 vpx 宽，1 vpx 的内描边在这里不是"框"，是把整条柱涂红——边界根本看不出来，
+ * 只剩一块刺眼的红。灰是这套柱体里已有的语言（`--phase-idle`），它说的正是
+ * "这条柱没有在走"，和起止刻度、兜底柱放在一起也不打架。
+ *
+ * 选择器写到 `.column .fill` 这一层，是为了压过下面的 `[data-tone]` 系列（0,4,0 > 0,3,0），
+ * 所以它放在文件末尾，读的人一眼知道"离线态盖住所有色调"。
+ */
+.rail.is-offline .column .fill {
+  background: var(--phase-idle);
+}
+
+/* 断口在说"暂停"；连状态都读不到时，它不该被当成一个状态 */
+.rail.is-offline .column .halt {
+  display: none;
 }
 </style>

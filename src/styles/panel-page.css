@@ -1,0 +1,122 @@
+/**
+ * 面板里两个新页共用的控件样式（待办 / 计时）。
+ *
+ * 类名统一 `pg-` 前缀：PanelView 自己那套 scoped 样式暂时不动——它是"番茄钟 + 设置页"
+ * 的历史包袱，等按页拆分（TODO §二 4）时再并成一套，现在合并等于顺手重构能跑的代码。
+ */
+.pg-field {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--btn-h);
+  padding: 0 calc(4 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--panel-fg);
+  font: inherit;
+  font-size: var(--btn-font);
+}
+
+.pg-field:focus {
+  outline: none;
+  border-color: var(--phase-focus);
+}
+
+.pg-field::placeholder {
+  color: var(--panel-fg-dim);
+}
+
+/* 原生日期/时刻控件的弹层与文字跟随暗色，否则小日历是刺眼的白底 */
+.pg-field[type='date'],
+.pg-field[type='time'] {
+  color-scheme: dark;
+}
+
+.pg-field.is-time {
+  flex: 0 0 calc(74 * var(--vpx));
+}
+
+.pg-btn {
+  flex: 0 0 auto;
+  height: var(--btn-h);
+  padding: 0 var(--btn-pad);
+  border: 1px solid var(--panel-fg);
+  background: transparent;
+  color: var(--panel-fg);
+  font: inherit;
+  font-size: var(--btn-font);
+  cursor: pointer;
+}
+
+.pg-btn:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.pg-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pg-btn.is-ghost {
+  border-color: var(--panel-line);
+  color: var(--panel-fg-dim);
+}
+
+/* 选中的那一个：只改描边与文字色，和 PanelView 的主次口径一致 */
+.pg-btn.is-on {
+  border-color: var(--panel-fg);
+  color: var(--panel-fg);
+}
+
+.pg-icon {
+  flex: 0 0 auto;
+  width: var(--btn-h);
+  height: var(--btn-h);
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font: inherit;
+  font-size: var(--btn-font);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pg-icon:hover:not(:disabled) {
+  background: var(--panel-hover);
+  color: var(--panel-fg);
+}
+
+.pg-icon:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.pg-icon.is-danger:hover:not(:disabled) {
+  color: var(--alert);
+}
+
+.pg-row {
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--vpx));
+  padding: calc(4 * var(--vpx)) calc(6 * var(--vpx));
+  border: 1px solid var(--panel-line);
+  border-bottom: 0;
+}
+
+.pg-note {
+  margin: calc(6 * var(--vpx)) 0 0;
+  color: var(--panel-fg-dim);
+  font-size: calc(11 * var(--vpx));
+}
+
+.pg-note.is-error {
+  color: var(--alert);
+}
+
+.pg-empty {
+  margin: calc(16 * var(--vpx)) 0 0;
+  color: var(--panel-fg-dim);
+  text-align: center;
+}

@@ -1,5 +1,7 @@
 use crate::models::anchor::{Edge, WindowAnchor};
+use crate::models::clock::ClockBoard;
 use crate::models::timer::{TimerConfig, TimerState, TodayRounds};
+use crate::models::todo::TodoBoard;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,6 +17,10 @@ const TIMER_CONFIG_KEY: &str = "timer.config";
 const TIMER_STATE_KEY: &str = "timer.state";
 /// 今日番茄数。M2 建库后搬进 `focus_sessions` 按天聚合（ADR-007 §3）。
 const TIMER_TODAY_KEY: &str = "timer.today";
+/// 待办整份（未完成 + 已完成历史）。ADR-013：一个键，一次读一次写。
+const TODO_BOARD_KEY: &str = "todo.board";
+/// 计时整份（条目 + 哪条上柱）。ADR-013。
+const CLOCK_BOARD_KEY: &str = "clock.board";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -288,6 +294,57 @@ impl SettingsStore {
         self.flush()
     }
 
+    /// 待办整份（`todo.board`）。解析失败回空表并打日志：
+    /// 宁可丢一次列表，不可让面板打不开（与 `timer.state` 损坏回 idle 同一精神）。
+    pub fn todo_board(&self) -> TodoBoard {
+        let Some(value) = self.values.get(TODO_BOARD_KEY) else {
+            return TodoBoard::default();
+        };
+
+        match serde_json::from_value::<TodoBoard>(value.clone()) {
+            Ok(board) => board,
+            Err(error) => {
+                eprintln!("[prismbar] todo.board 解析失败，已回空表：{error}");
+                TodoBoard::default()
+            }
+        }
+    }
+
+    /// 写回归一化之后的待办整份，返回最终生效的那份。
+    pub fn set_todo_board(&mut self, board: &TodoBoard) -> Result<TodoBoard, String> {
+        let board = board.clone().normalized()?;
+        let value = serde_json::to_value(&board).map_err(|e| format!("待办序列化失败：{e}"))?;
+
+        self.values.insert(TODO_BOARD_KEY.to_string(), value);
+        self.flush()?;
+        Ok(board)
+    }
+
+    /// 计时整份（`clock.board`）。解析失败回空表并打日志，理由同上。
+    pub fn clock_board(&self) -> ClockBoard {
+        let Some(value) = self.values.get(CLOCK_BOARD_KEY) else {
+            return ClockBoard::default();
+        };
+
+        match serde_json::from_value::<ClockBoard>(value.clone()) {
+            Ok(board) => board,
+            Err(error) => {
+                eprintln!("[prismbar] clock.board 解析失败，已回空表：{error}");
+                ClockBoard::default()
+            }
+        }
+    }
+
+    /// 写回归一化之后的计时整份，返回最终生效的那份。
+    pub fn set_clock_board(&mut self, board: &ClockBoard) -> Result<ClockBoard, String> {
+        let board = board.clone().normalized()?;
+        let value = serde_json::to_value(&board).map_err(|e| format!("计时序列化失败：{e}"))?;
+
+        self.values.insert(CLOCK_BOARD_KEY.to_string(), value);
+        self.flush()?;
+        Ok(board)
+    }
+
     /// 原子写：先写临时文件再改名，避免中途断电留下半个 JSON。
     fn flush(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
@@ -408,6 +465,40 @@ mod tests {
         // 退役键在入口处就被剥掉并写回，不会每次启动都再报一次
         let text = fs::read_to_string(dir.join("settings.json")).unwrap();
         assert!(!text.contains("eyeReminderAtMinute"), "{text}");
+    }
+
+    #[test]
+    fn todo_and_clock_boards_round_trip_through_disk() {
+        let mut store = store("boards");
+        assert_eq!(store.todo_board(), TodoBoard::default());
+        assert_eq!(store.clock_board(), ClockBoard::default());
+
+        let todo = TodoBoard {
+            items: vec![crate::models::todo::TodoItem {
+                id: "t1".to_string(),
+                text: "写 ADR".to_string(),
+            }],
+            done: Vec::new(),
+        };
+        let clock = ClockBoard {
+            items: vec![crate::models::clock::ClockItem {
+                id: "c1".to_string(),
+                title: "发版".to_string(),
+                anchor_at: 1_800_000_000,
+                direction: crate::models::clock::ClockDirection::Until,
+                duration_seconds: Some(86_400),
+            }],
+            bar_id: Some("c1".to_string()),
+        };
+
+        store.set_todo_board(&todo).unwrap();
+        store.set_clock_board(&clock).unwrap();
+
+        // 重新 load 一次：确认落盘的是这两份，而不只是内存里的
+        let dir = store.path.parent().expect("测试目录必有父级");
+        let reloaded = SettingsStore::load(dir);
+        assert_eq!(reloaded.todo_board(), todo);
+        assert_eq!(reloaded.clock_board(), clock);
     }
 
     #[test]

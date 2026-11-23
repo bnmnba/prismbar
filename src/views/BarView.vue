@@ -4,6 +4,9 @@ import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import BarRail from '../components/bar/BarRail.vue'
 import { buildColumns, MODULES } from '../modules/host/demoModules'
+import type { ClockBar } from '../modules/host/demoModules'
+import { CLOCK_CHANGED, barFillOf, getClockBoard } from '../services/clockService'
+import type { ClockBoard } from '../services/clockService'
 import { togglePanel } from '../services/panelService'
 import { appPing } from '../services/systemService'
 import { getTimerState, pauseTimer, resumeTimer, startTimer } from '../services/timerService'
@@ -33,16 +36,49 @@ const columns = ref<BarColumn[]>(buildColumns(MODULES, DEFAULT_METRICS.guardWidt
 const offline = ref(false)
 /** 柱体要画的运行时数据：进度、阶段、暂停。Rust 是唯一来源（ADR-004 §7）。 */
 const timerState = ref<TimerView | null>(null)
+/** 计时数据：只有"哪条上柱"和它的锚点/时长。读数由前端按此刻现算（ADR-013）。 */
+const clockBoard = ref<ClockBoard>({ items: [], barId: null })
+/** 计时那条柱的数据；`null` = 没有条目上柱，这条柱不存在（ADR-013 §3）。 */
+const clockBar = ref<ClockBar | null>(null)
 
 const edge = ref<BarEdge>('right')
 
 const unlisteners: UnlistenFn[] = []
+/** 计时的填充随真实时间推进，1Hz 重算一次；番茄钟的推进由 Rust 的 tick 驱动。 */
+let clockTimer: number | null = null
+
+function clockBarNow(): ClockBar | null {
+  const fill = barFillOf(clockBoard.value, Date.now())
+  return fill === null ? null : { fill, revision: Math.floor(Date.now() / 1000) }
+}
 
 /**
  * 只重算渲染用的柱（不碰窗口厚度）。1Hz 刷新走这条，避免每秒重设一次窗口几何。
  */
 function refreshColumns() {
-  columns.value = buildColumns(MODULES, metrics.value.guardWidth, timerState.value)
+  columns.value = buildColumns(
+    MODULES,
+    metrics.value.guardWidth,
+    timerState.value,
+    clockBar.value,
+  )
+}
+
+/**
+ * 计时数据变了：**柱数可能变**（上柱 / 取消上柱），所以不能只刷新颜色，
+ * 有变化时必须重报布局让 Rust 重设窗口厚度（ADR-003 §2.4）。
+ */
+function applyClock(board: ClockBoard) {
+  const had = clockBar.value !== null
+  clockBoard.value = board
+  clockBar.value = clockBarNow()
+  const has = clockBar.value !== null
+
+  if (had !== has) {
+    void syncLayout()
+    return
+  }
+  refreshColumns()
 }
 
 /**
@@ -126,26 +162,49 @@ async function toggleTimer(moduleId: string) {
 }
 
 onMounted(async () => {
+  // 几何取不到就沿用默认值；"连没连上后端"只看 ping，别把某条命令失败读成 IPC 断了。
+  const ping = (async () => {
+    try {
+      return (await appPing('bar')).startsWith('pong:')
+    } catch (error) {
+      console.error('[prismbar] 后端未连通', error)
+      return false
+    }
+  })()
+
   try {
-    const [nextAnchor, nextMetrics, pong] = await Promise.all([
-      getAnchor(),
-      getMetrics(),
-      appPing('bar'),
-    ])
+    const [nextAnchor, nextMetrics] = await Promise.all([getAnchor(), getMetrics()])
     edge.value = nextAnchor.edge
     metrics.value = nextMetrics
     applyScale(nextMetrics.scale)
-    if (!pong.startsWith('pong:')) offline.value = true
   } catch (error) {
-    // 连不上后端时窗口内侧画一条红边，一眼看出 IPC 断了
-    offline.value = true
-    console.error('[prismbar] 后端未连通', error)
+    console.error('[prismbar] 读取窗口几何失败', error)
+  }
+
+  offline.value = !(await ping)
+  if (offline.value) {
+    // WebView2 有时先于命令层就绪，一次失败不代表真断了：1.5 秒后补问一次就收尾。
+    // 不补的话，这个标记会挂到进程结束，柱体一直是灰的。
+    window.setTimeout(() => {
+      appPing('bar')
+        .then((pong) => {
+          if (pong.startsWith('pong:')) offline.value = false
+        })
+        .catch(() => undefined)
+    }, 1500)
   }
 
   try {
     timerState.value = await getTimerState()
   } catch (error) {
     console.error('[prismbar] 读取计时状态失败', error)
+  }
+
+  try {
+    clockBoard.value = await getClockBoard()
+    clockBar.value = clockBarNow()
+  } catch (error) {
+    console.error('[prismbar] 读取计时数据失败', error)
   }
 
   await syncLayout()
@@ -184,10 +243,25 @@ onMounted(async () => {
       void onPointer(event.payload)
     }),
   )
+
+  unlisteners.push(
+    await listen<ClockBoard>(CLOCK_CHANGED, (event) => {
+      applyClock(event.payload)
+    }),
+  )
+
+  // 计时的比例只随真实时间变化，没有后端事件可等：自己每秒重算一次填充。
+  // 柱体条数不变，所以这里走 refreshColumns（只改 transform，不重设窗口）。
+  clockTimer = window.setInterval(() => {
+    if (clockBoard.value.barId === null) return
+    clockBar.value = clockBarNow()
+    refreshColumns()
+  }, 1000)
 })
 
 onUnmounted(() => {
   for (const unlisten of unlisteners) unlisten()
+  if (clockTimer !== null) window.clearInterval(clockTimer)
 })
 </script>
 

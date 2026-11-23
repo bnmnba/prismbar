@@ -9,13 +9,13 @@ import type {
   ModuleSettingsPage,
   SettingItem as ModuleSettingItem,
 } from '../modules/host/demoModules'
+import ClockPage from '../components/panel/ClockPage.vue'
+import TodoPage from '../components/panel/TodoPage.vue'
 import type { ConfigValues } from '../services/timerService'
 import {
   PHASE_LABEL,
   TIMER_STATE_CHANGED,
   TIMER_TICK,
-  formatDuration,
-  formatMoment,
   getTimerState,
   pauseTimer,
   resumeTimer,
@@ -23,6 +23,7 @@ import {
   stopTimer,
 } from '../services/timerService'
 import type { TimerView } from '../services/timerService'
+import { formatDuration, formatMoment } from '../services/format'
 import { closePanel, takePanelRequest } from '../services/panelService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
@@ -560,7 +561,7 @@ function onKeydown(event: KeyboardEvent) {
             </button>
           </li>
         </ul>
-        <p class="note">`›` 表示这一行能进它的设置页；运行页在切换条上。</p>
+        <p class="note">「›」表示这一行能进它的设置页；运行页在切换条上。</p>
 
         <button class="quit" type="button" @click="quit">退出彩虹柱</button>
       </template>
@@ -754,51 +755,58 @@ function onKeydown(event: KeyboardEvent) {
         <p class="hint">{{ currentModule.summary }}</p>
 
         <template v-if="currentModule.runPage">
-          <dl class="facts">
-            <div class="fact">
-              <dt>阶段</dt>
-              <dd>{{ phaseText }}</dd>
-            </div>
-            <div class="fact">
-              <dt>自</dt>
-              <dd>{{ startedText }}</dd>
-            </div>
-            <div class="fact">
-              <dt>已过</dt>
-              <dd>{{ elapsedText }}（{{ fillPercentText }}）</dd>
-            </div>
-            <div class="fact">
-              <dt>今日</dt>
-              <dd>{{ todayText }}番茄钟</dd>
-            </div>
-          </dl>
+          <!-- 番茄钟：宿主内渲染（`runPage.kind: 'timer'`），数据全部来自 Rust -->
+          <template v-if="currentModule.runPage.kind === 'timer'">
+            <dl class="facts">
+              <div class="fact">
+                <dt>阶段</dt>
+                <dd>{{ phaseText }}</dd>
+              </div>
+              <div class="fact">
+                <dt>自</dt>
+                <dd>{{ startedText }}</dd>
+              </div>
+              <div class="fact">
+                <dt>已过</dt>
+                <dd>{{ elapsedText }}（{{ fillPercentText }}）</dd>
+              </div>
+              <div class="fact">
+                <dt>今日</dt>
+                <dd>{{ todayText }}番茄钟</dd>
+              </div>
+            </dl>
 
-          <div class="actions">
-            <button
-              v-if="timer === null || timer.status === 'idle'"
-              type="button"
-              :disabled="busy || timer === null"
-              @click="timerAction('start')"
-            >
-              开始
-            </button>
-            <template v-else>
+            <div class="actions">
               <button
-                v-if="timer.status === 'running'"
+                v-if="timer === null || timer.status === 'idle'"
                 type="button"
-                :disabled="busy"
-                @click="timerAction('pause')"
+                :disabled="busy || timer === null"
+                @click="timerAction('start')"
               >
-                暂停
+                开始
               </button>
-              <button v-else type="button" :disabled="busy" @click="timerAction('resume')">
-                继续
-              </button>
-              <button class="ghost" type="button" :disabled="busy" @click="timerAction('stop')">
-                结束
-              </button>
-            </template>
-          </div>
+              <template v-else>
+                <button
+                  v-if="timer.status === 'running'"
+                  type="button"
+                  :disabled="busy"
+                  @click="timerAction('pause')"
+                >
+                  暂停
+                </button>
+                <button v-else type="button" :disabled="busy" @click="timerAction('resume')">
+                  继续
+                </button>
+                <button class="ghost" type="button" :disabled="busy" @click="timerAction('stop')">
+                  结束
+                </button>
+              </template>
+            </div>
+          </template>
+
+          <!-- 待办与计时各自成页：宿主只认 kind，不认模块 id（ADR-002 §2.2） -->
+          <TodoPage v-else-if="currentModule.runPage.kind === 'todo'" />
+          <ClockPage v-else-if="currentModule.runPage.kind === 'clock'" />
         </template>
         <p v-else class="empty">暂无该页面</p>
       </template>
@@ -810,7 +818,17 @@ function onKeydown(event: KeyboardEvent) {
 .panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  /*
+   * 定高用视口单位，不用百分比：`height: 100%` 在这条链上实测落空（`html`/`body`/`#app`
+   * 都写了 `height: 100%`，面板却按内容高度收缩），短页的下半截就成了透明窗口，
+   * 桌面壁纸直接透出来。窗口本身就是视口，`100vh` 是要的那个数，且不依赖父级。
+   *
+   * 必须是定高而非 `min-height`：`.body` 里的运行页靠 `height: 100%` 撑开，
+   * 而百分比要先有"确定的父高"才算得出来——只给下限时它退化成 auto，按钮就悬在中段。
+   * `border-box` 把那 1px 边框算进来，否则整块会高出视口 2px。
+   */
+  box-sizing: border-box;
+  height: 100vh;
   overflow: hidden;
   background: var(--panel-bg);
   color: var(--panel-fg);
@@ -947,7 +965,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 /* 运行页的事实列表：一行一项。字段名固定窄列、值左对齐——
-   "自 2026年11月22日 19:40:12" 这种长值在 300 vpx 里必须能一眼读完 */
+   "自 2026年11月22日 19:40:12" 这种长值在面板宽度里必须能一眼读完 */
 .facts {
   display: flex;
   flex-direction: column;
@@ -979,6 +997,10 @@ function onKeydown(event: KeyboardEvent) {
  *
  * 主按钮不再实心反白：那会让它在暗色直角、全靠 1px 细线的页面里独占一块亮面，
  * 比其它控件都大一圈。现在主次只差在描边与文字色——尺寸全部来自 `--btn-*`（tokens.css）。
+ */
+/*
+ * 动作贴着数据行，不压到底边：面板高度固定，几种页的内容长短不一，
+ * "贴底"只在番茄钟这一页成立，换页就变成另一个位置——不如让它们跟着内容走。
  */
 .actions {
   display: flex;

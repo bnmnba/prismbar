@@ -60,31 +60,3 @@ export const PHASE_LABEL: Record<TimerPhase, string> = {
   short_break: '短休',
   long_break: '长休',
 }
-
-/**
- * 秒 → `12 分 30 秒` / `1 时 05 分 03 秒`。
- *
- * 不足一小时不写"0 时"：番茄钟最长 120 分钟，绝大多数时候那个 0 只是噪音。
- */
-export function formatDuration(totalSeconds: number): string {
-  const safe = Math.max(0, Math.round(totalSeconds))
-  const hours = Math.floor(safe / 3600)
-  const minutes = Math.floor((safe % 3600) / 60)
-  const seconds = safe % 60
-
-  if (hours > 0) {
-    return `${hours} 时 ${String(minutes).padStart(2, '0')} 分 ${String(seconds).padStart(2, '0')} 秒`
-  }
-  return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
-}
-
-/** UTC 秒 → `2026年11月22日 19:40:12`（本地时区）。 */
-export function formatMoment(unixSeconds: number | null): string {
-  if (unixSeconds === null) return '—'
-  const at = new Date(unixSeconds * 1000)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return (
-    `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日 ` +
-    `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
-  )
-}

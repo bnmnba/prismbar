@@ -5,9 +5,13 @@ use tauri::{
 use crate::models::anchor::{Edge, Rect};
 use crate::services::{anchor_service, window_service};
 
-/// 面板的逻辑尺寸（vpx）。一屏能放下切换条 + 六七个模块，再大就显得空。
-pub const PANEL_W_VPX: f64 = 300.0;
-pub const PANEL_H_VPX: f64 = 420.0;
+/// 面板的逻辑尺寸（vpx）。
+///
+/// 300×420 是照着"切换条 + 四行数据"量的，可待办与计时的文案一进来就挤了：
+/// 一句设置说明要折三行、题注和控件抢同一行。改到 360×480 后同样的句子回到一到两行，
+/// 还装得下四条待办或两张计时卡；再高就只剩空白——长表单仍旧靠 `.body` 滚动。
+pub const PANEL_W_VPX: f64 = 360.0;
+pub const PANEL_H_VPX: f64 = 480.0;
 /// 面板与柱体之间的间距（vpx）：贴死会看成同一块。
 const PANEL_GAP_VPX: f64 = 8.0;
 

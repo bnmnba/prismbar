@@ -11,8 +11,8 @@ export const MAX_COLUMNS = 5
 const STRIP_WIDTH_DEFAULT = 1
 const STRIP_WIDTH_MAX = 2
 
-/** 填充色键：暂停优先于阶段色，`idle` 表示这条柱没有阶段。 */
-export type BarTone = 'focus' | 'short_break' | 'long_break' | 'paused' | 'idle'
+/** 填充色键：暂停优先于一切，`idle` 表示这条柱没有阶段，`deadline` 是计时柱。 */
+export type BarTone = 'focus' | 'short_break' | 'long_break' | 'paused' | 'idle' | 'deadline'
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0
@@ -40,7 +40,9 @@ export function clampSpec(raw: BarSpec): BarSpec {
     module: typeof raw.module === 'string' ? raw.module : '',
     fill: {
       value: clamp01(raw.fill.value),
-      color: raw.fill.color === 'idle' ? 'idle' : 'phase',
+      // 未知色键回阶段色：宁可画成当前阶段，也不要画成一条读不出含义的柱
+      color:
+        raw.fill.color === 'idle' || raw.fill.color === 'deadline' ? raw.fill.color : 'phase',
     },
     layers: raw.layers.map(normalizeLayer).filter((layer): layer is BarEdgeStrip => layer !== null),
     phase: raw.phase === 'short_break' || raw.phase === 'long_break' ? raw.phase : 'focus',
@@ -79,6 +81,7 @@ export function clampColumns(columns: BarColumn[]): BarColumn[] {
 
 export function toneOf(spec: BarSpec): BarTone {
   if (spec.paused) return 'paused'
+  if (spec.fill.color === 'deadline') return 'deadline'
   return spec.fill.color === 'idle' ? 'idle' : spec.phase
 }
 
