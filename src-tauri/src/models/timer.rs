@@ -14,11 +14,22 @@ pub const LONG_BREAK_INTERVAL_DEFAULT: u32 = 4;
 pub const LONG_BREAK_INTERVAL_MIN: u32 = 1;
 pub const LONG_BREAK_INTERVAL_MAX: u32 = 12;
 
-/// 护眼提醒挂在阶段切换上：「每 N 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」
-/// （ADR-004 §4）。只有 N 可配——秒钟的 20 是 20-20-20 的常量，M4 实现遮屏时定义一次。
+/// 护眼提醒挂在阶段切换上：「每 N 个番茄钟结束、进入休息时，遮挡屏幕 M 秒」（ADR-004 §4）。
+///
+/// `N = 0` 表示**不遮屏**。遮屏会挡住整个屏幕，它必须有一档"关掉"，否则「所有提醒可关、
+/// 可延后」（ADR-009 §2、AGENTS 铁律 8）就是空话。20-20-20 里的"20 秒"降级为默认值 `M`，
+/// 但 `M` 有下限：低于 3 秒的遮挡既读不完那行字，也来不及把眼睛抬起来。
 pub const EYE_REMINDER_ROUNDS_DEFAULT: u32 = 1;
-pub const EYE_REMINDER_ROUNDS_MIN: u32 = 1;
+pub const EYE_REMINDER_ROUNDS_MIN: u32 = 0;
 pub const EYE_REMINDER_ROUNDS_MAX: u32 = 12;
+
+pub const EYE_MASK_SECONDS_DEFAULT: u32 = 20;
+pub const EYE_MASK_SECONDS_MIN: u32 = 3;
+pub const EYE_MASK_SECONDS_MAX: u32 = 120;
+
+/// 遮屏开始后多久才允许提前结束（秒）。`0` = 一点就能解，形同没有遮屏。
+pub const EYE_MASK_UNLOCK_AFTER_SECONDS_DEFAULT: u32 = 3;
+pub const EYE_MASK_UNLOCK_AFTER_SECONDS_MAX: u32 = 60;
 
 /// 三个阶段（ADR-004 §2）。`snake_case` 与柱体 BarSpec 的 `phase` 同名同值，
 /// 前端不必做一次字符串翻译。
@@ -147,6 +158,13 @@ pub struct TimerConfig {
     pub auto_start_focus: bool,
     pub auto_start_break: bool,
     pub eye_reminder_every_rounds: u32,
+    /// 遮屏时长（秒）。"关掉遮屏"由 `eye_reminder_every_rounds = 0` 表达，
+    /// 不在这里放 0——一个字段只表达一件事。
+    pub eye_mask_seconds: u32,
+    /// 遮屏期间是否允许提前结束。
+    pub eye_mask_unlockable: bool,
+    /// 遮屏开始多少秒之后才允许提前结束。
+    pub eye_mask_unlock_after_seconds: u32,
 }
 
 impl Default for TimerConfig {
@@ -159,6 +177,9 @@ impl Default for TimerConfig {
             auto_start_focus: false,
             auto_start_break: true,
             eye_reminder_every_rounds: EYE_REMINDER_ROUNDS_DEFAULT,
+            eye_mask_seconds: EYE_MASK_SECONDS_DEFAULT,
+            eye_mask_unlockable: true,
+            eye_mask_unlock_after_seconds: EYE_MASK_UNLOCK_AFTER_SECONDS_DEFAULT,
         }
     }
 }
@@ -206,6 +227,10 @@ impl TimerConfig {
 
     /// 夹取到合法范围，并把秒对齐到 60 的整倍。写入与读出两侧都调它。
     pub fn normalized(self) -> Self {
+        let eye_mask_seconds = self
+            .eye_mask_seconds
+            .clamp(EYE_MASK_SECONDS_MIN, EYE_MASK_SECONDS_MAX);
+
         Self {
             focus_seconds: align_to_minute(self.focus_seconds),
             short_break_seconds: align_to_minute(self.short_break_seconds),
@@ -218,6 +243,13 @@ impl TimerConfig {
             eye_reminder_every_rounds: self
                 .eye_reminder_every_rounds
                 .clamp(EYE_REMINDER_ROUNDS_MIN, EYE_REMINDER_ROUNDS_MAX),
+            eye_mask_seconds,
+            eye_mask_unlockable: self.eye_mask_unlockable,
+            // 解锁点不能晚于遮屏结束：晚于它等于"不许解锁"，与那个开关的语义互相矛盾
+            eye_mask_unlock_after_seconds: self
+                .eye_mask_unlock_after_seconds
+                .min(eye_mask_seconds)
+                .min(EYE_MASK_UNLOCK_AFTER_SECONDS_MAX),
         }
     }
 }
@@ -240,6 +272,9 @@ mod tests {
         assert_eq!(config.long_break_seconds, 900);
         assert_eq!(config.long_break_interval, 4);
         assert_eq!(config.eye_reminder_every_rounds, 1);
+        assert_eq!(config.eye_mask_seconds, 20);
+        assert!(config.eye_mask_unlockable);
+        assert_eq!(config.eye_mask_unlock_after_seconds, 3);
         assert!(!config.auto_start_focus);
         assert!(config.auto_start_break);
         // 默认值本身必须是规范形，否则每次读出都会"变一次"
@@ -318,13 +353,49 @@ mod tests {
     fn intervals_clamp() {
         let config = TimerConfig {
             long_break_interval: 99,
-            eye_reminder_every_rounds: 0,
+            eye_reminder_every_rounds: 99,
             ..TimerConfig::default()
         }
         .normalized();
 
         assert_eq!(config.long_break_interval, LONG_BREAK_INTERVAL_MAX);
-        assert_eq!(config.eye_reminder_every_rounds, EYE_REMINDER_ROUNDS_MIN);
+        assert_eq!(config.eye_reminder_every_rounds, EYE_REMINDER_ROUNDS_MAX);
+
+        // 0 是"不遮屏"这一档，不能被夹回 1——否则关不掉（ADR-009 §2）
+        let off = TimerConfig {
+            eye_reminder_every_rounds: 0,
+            ..TimerConfig::default()
+        }
+        .normalized();
+        assert_eq!(off.eye_reminder_every_rounds, 0);
+    }
+
+    #[test]
+    fn mask_seconds_clamp_and_unlock_point_never_exceeds_them() {
+        let clamped = TimerConfig {
+            eye_mask_seconds: 1,
+            eye_mask_unlock_after_seconds: 999,
+            ..TimerConfig::default()
+        }
+        .normalized();
+        assert_eq!(clamped.eye_mask_seconds, EYE_MASK_SECONDS_MIN);
+        // 解锁点被压到遮屏时长之内：所谓"3 秒后可以结束"，不能晚于第 3 秒就结束这件事
+        assert_eq!(
+            clamped.eye_mask_unlock_after_seconds,
+            EYE_MASK_SECONDS_MIN
+        );
+
+        let long = TimerConfig {
+            eye_mask_seconds: 9_999,
+            eye_mask_unlock_after_seconds: 999,
+            ..TimerConfig::default()
+        }
+        .normalized();
+        assert_eq!(long.eye_mask_seconds, EYE_MASK_SECONDS_MAX);
+        assert_eq!(
+            long.eye_mask_unlock_after_seconds,
+            EYE_MASK_UNLOCK_AFTER_SECONDS_MAX
+        );
     }
 
     #[test]

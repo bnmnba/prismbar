@@ -1,7 +1,7 @@
 use crate::models::anchor::WindowAnchor;
 use crate::models::layout::BarLayout;
 use crate::services::window_service::WatchButton;
-use crate::services::{anchor_service, settings_service::SettingsStore, window_service};
+use crate::services::{anchor_service, panel_service, settings_service::SettingsStore, window_service};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -120,6 +120,11 @@ pub fn window_pointer_down(
         let bounds = window_service::workspace_bounds(&window);
         let result = window_service::track_pointer(&window, watch, bounds, |release| {
             if release.moved {
+                // 拖动不产生点击，所以面板的开关不会走到；面板开着时要在这儿收起，
+                // 否则它会被留在柱体的旧位置（ADR-003 §2.3）。
+                if let Err(error) = panel_service::hide_if_open(&app) {
+                    eprintln!("[prismbar] 拖动结束后收起面板失败：{error}");
+                }
                 let snapped = snap_and_persist(&window, &app)?;
                 app.emit(ANCHOR_CHANGED, &snapped)
                     .map_err(|e| format!("广播锚点失败：{e}"))?;

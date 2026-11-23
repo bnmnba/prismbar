@@ -39,7 +39,7 @@ import type { UiMetrics } from '../services/uiService'
 /**
  * 面板一次只显示一页。运行页与设置页是两个入口，靠 `kind` 分开：
  * 切换条进运行页（用），「我的」里的列表进设置页（配）。
- * 模块管理只属于「我的」，任何设置页里都没有增删与排序（ADR-002 §2.11）。
+ * 面板只有三种页：运行页、设置页、「我的」。没有模块管理动作（ADR-002 §2.4）。
  */
 type Page =
   | { kind: 'run'; moduleId: string }
@@ -130,6 +130,8 @@ interface Row {
     | 'width'
     | 'minutes'
     | 'count'
+    | 'seconds'
+    | 'toggle'
     | 'inline'
   value: string | null
   note: string | null
@@ -173,6 +175,10 @@ function toRow(item: ModuleSettingItem): Row {
       return { ...base, kind: 'minutes', key: item.key, note: item.note }
     case 'count':
       return { ...base, kind: 'count', key: item.key, note: item.note }
+    case 'seconds':
+      return { ...base, kind: 'seconds', key: item.key, note: item.note }
+    case 'toggle':
+      return { ...base, kind: 'toggle', key: item.key, note: item.note }
     case 'inline':
       return {
         ...base,
@@ -270,6 +276,32 @@ async function commitField(row: Row, configKey: string, event: Event) {
   }
 }
 
+/** `toggle` 行当前的值。缺省按关：配置里没有这个键时，界面不该显示"已开启"。 */
+function flagValue(row: Row): boolean {
+  return configValues.value?.[row.key ?? ''] === true
+}
+
+/**
+ * 开关一行：写回取反值，用 Rust 返回的整份配置回填（与输入框同一条通路）。
+ * 不乐观更新：先落盘、再按返回值改界面，失败时界面仍停在真实值上。
+ */
+async function toggleFlag(row: Row) {
+  if (busy.value) return
+  const config = currentModule.value?.settingsPage?.config ?? null
+  const values = configValues.value
+  const key = row.key ?? ''
+  if (config === null || values === null || key === '') return
+
+  busy.value = true
+  try {
+    configValues.value = await config.save({ ...values, [key]: !flagValue(row) })
+  } catch (error) {
+    console.error('[prismbar] 保存模块配置失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
 /** `inline` 行的一段：要么是一段文字，要么是第几个输入框。 */
 interface TemplatePart {
   text: string | null
@@ -307,7 +339,7 @@ function currentValue(widthKind: 'tick' | 'guard' | null): number {
 function openRun(moduleId: string) {
   const module = MODULES.find((entry) => entry.id === moduleId)
 
-  // 没有运行页的模块落到它自己的设置页：应用设置就是这种（ADR-002 §2.10 规则 4），
+  // 没有运行页的模块落到它自己的设置页：应用设置就是这种（ADR-002 §2.3 规则 3），
   // 点它那条柱本来就想调设置，给一页"暂无该页面"没用。
   if (module && module.runPage === null && module.settingsPage !== null) {
     page.value = { kind: 'settings', moduleId }
@@ -520,15 +552,15 @@ function onKeydown(event: KeyboardEvent) {
               :disabled="module.settingsPage === null"
               @click="openSettings(module.id)"
             >
-              <span class="grip" aria-hidden="true">{{ module.removable ? '⠿' : '▮' }}</span>
+              <span class="grip" aria-hidden="true">▮</span>
               <span class="row-name">{{ module.name }}</span>
-              <span class="row-meta">{{ module.removable ? `${module.bar.width} vpx` : '内置' }}</span>
+              <span class="row-meta">内置</span>
               <!-- 有设置页才有 ›：它表示这一行能进去，不是"这是个设置" -->
               <span v-if="module.settingsPage" class="chev" aria-hidden="true">›</span>
             </button>
           </li>
         </ul>
-        <p class="note">`›` 表示这一行能进它的设置页；运行页在切换条上。添加、删除、排序随 M1.5 的模块仓库一起接。</p>
+        <p class="note">`›` 表示这一行能进它的设置页；运行页在切换条上。</p>
 
         <button class="quit" type="button" @click="quit">退出彩虹柱</button>
       </template>
@@ -634,6 +666,36 @@ function onKeydown(event: KeyboardEvent) {
               <span v-if="row.note" class="setting-note">{{ row.note }}</span>
             </template>
 
+            <!-- 秒：不折算分钟。遮屏只有几十秒，用分钟编辑会变成 0 -->
+            <template v-else-if="row.kind === 'seconds'">
+              <span class="field-group">
+                <input
+                  class="field"
+                  type="text"
+                  inputmode="numeric"
+                  :value="fieldText(row, row.key ?? '')"
+                  :disabled="busy || configValues === null"
+                  @change="commitField(row, row.key ?? '', $event)"
+                />
+                <span class="field-unit">秒</span>
+              </span>
+              <span v-if="row.note" class="setting-note">{{ row.note }}</span>
+            </template>
+
+            <!-- 布尔开关：与开机启动同一个外观，只是值来自模块配置 -->
+            <template v-else-if="row.kind === 'toggle'">
+              <button
+                class="switch"
+                type="button"
+                :class="{ 'is-on': flagValue(row) }"
+                :disabled="busy || configValues === null"
+                @click="toggleFlag(row)"
+              >
+                {{ flagValue(row) ? '已开启' : '已关闭' }}
+              </button>
+              <span v-if="row.note" class="setting-note">{{ row.note }}</span>
+            </template>
+
             <!-- 一句话里嵌数字：句子的字不动，只有框里的数可改。
                  这样文案与调度不会脱钩——不是让用户自由写一句"每 20 分钟" -->
             <template v-else-if="row.kind === 'inline'">
@@ -675,10 +737,6 @@ function onKeydown(event: KeyboardEvent) {
               </span>
               <span v-if="row.widthKind === 'guard' && !metrics.guardWidthSet" class="setting-value">
                 默认
-              </span>
-              <!-- 0 是"这条边不要兜底柱"，柱会当场消失，得明说一句，否则像点坏了 -->
-              <span v-else-if="row.widthKind === 'guard' && currentValue(row.widthKind) === 0" class="setting-value">
-                已隐藏这条柱
               </span>
               <span class="setting-note">{{ row.note }}</span>
             </template>
@@ -822,7 +880,7 @@ function onKeydown(event: KeyboardEvent) {
   border-bottom-color: var(--phase-focus);
 }
 
-/* 「我的」恒在最后一位，不参与拖动排序（ADR-002 §2.10） */
+/* 「我的」恒在最后一位（ADR-002 §2.3） */
 .tab.is-mine {
   margin-left: auto;
 }
@@ -916,7 +974,12 @@ function onKeydown(event: KeyboardEvent) {
   font-variant-numeric: tabular-nums;
 }
 
-/* 运行页底部操作：一到两个按钮，「结束」用幽灵样式降权 */
+/*
+ * 运行页底部操作：一到两个按钮，「结束」用幽灵样式降权。
+ *
+ * 主按钮不再实心反白：那会让它在暗色直角、全靠 1px 细线的页面里独占一块亮面，
+ * 比其它控件都大一圈。现在主次只差在描边与文字色——尺寸全部来自 `--btn-*`（tokens.css）。
+ */
 .actions {
   display: flex;
   justify-content: flex-end;
@@ -925,16 +988,18 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .actions button {
-  padding: calc(5 * var(--vpx)) calc(14 * var(--vpx));
+  height: var(--btn-h);
+  padding: 0 calc(12 * var(--vpx));
   border: 1px solid var(--panel-fg);
-  background: var(--panel-fg);
-  color: var(--panel-bg);
+  background: transparent;
+  color: var(--panel-fg);
   font: inherit;
+  font-size: var(--btn-font);
   cursor: pointer;
 }
 
 .actions button:hover:not(:disabled) {
-  opacity: 0.85;
+  background: var(--panel-hover);
 }
 
 .actions button:disabled {
@@ -943,9 +1008,8 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .actions button.ghost {
-  background: transparent;
-  color: var(--panel-fg-dim);
   border-color: var(--panel-line);
+  color: var(--panel-fg-dim);
 }
 
 .list {
@@ -1048,7 +1112,8 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--alert);
 }
 
-/* 可直接键入的数字框。不用 type=number：它的 spinner 与滚轮改值在这个尺寸里只会误触 */
+/* 可直接键入的数字框。不用 type=number：它的 spinner 与滚轮改值在这个尺寸里只会误触。
+   高度与按钮同源，一行里的框、加减、开关才会落在同一条基线上。 */
 .field-group {
   display: flex;
   align-items: center;
@@ -1056,12 +1121,15 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .field {
+  box-sizing: border-box;
   width: calc(46 * var(--vpx));
-  padding: calc(2 * var(--vpx)) calc(4 * var(--vpx));
+  height: var(--btn-h);
+  padding: 0 calc(4 * var(--vpx));
   border: 1px solid var(--panel-line);
   background: transparent;
   color: var(--panel-fg);
   font: inherit;
+  font-size: var(--btn-font);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -1130,13 +1198,14 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .stepper button {
-  width: calc(20 * var(--vpx));
-  height: calc(20 * var(--vpx));
+  width: var(--btn-h);
+  height: var(--btn-h);
   padding: 0;
   border: 1px solid var(--panel-line);
   background: transparent;
   color: var(--panel-fg);
-  font-size: calc(12 * var(--vpx));
+  font-size: var(--btn-font);
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -1157,11 +1226,13 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .switch {
-  padding: calc(2 * var(--vpx)) calc(10 * var(--vpx));
+  height: var(--btn-h);
+  padding: 0 var(--btn-pad);
   border: 1px solid var(--panel-line);
   background: transparent;
   color: var(--panel-fg-dim);
   font: inherit;
+  font-size: var(--btn-font);
   cursor: pointer;
 }
 
@@ -1180,7 +1251,7 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--panel-fg-dim);
 }
 
-/* 模块作者没做这一页时留的一句话，不是错误状态 */
+/* 模块没有这一页时留的一句话，不是错误状态 */
 .empty {
   margin: calc(20 * var(--vpx)) 0 0;
   color: var(--panel-fg-dim);
@@ -1188,13 +1259,16 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .quit {
+  box-sizing: border-box;
   width: 100%;
+  height: var(--btn-h);
   margin-top: calc(18 * var(--vpx));
-  padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
+  padding: 0 var(--btn-pad);
   border: 1px solid var(--panel-line);
   background: transparent;
   color: var(--alert);
   font: inherit;
+  font-size: var(--btn-font);
   cursor: pointer;
 }
 

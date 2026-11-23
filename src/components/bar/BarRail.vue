@@ -55,6 +55,8 @@ function onPointerDown(event: PointerEvent) {
         }"
       >
         <div class="fill" />
+        <!-- 暂停断口：只在 paused 时显示（见样式里的理由） -->
+        <div class="halt" />
         <div
           v-for="(layer, index) in column.spec.layers"
           :key="index"
@@ -185,10 +187,51 @@ function onPointerDown(event: PointerEvent) {
   background: var(--phase-long-break);
 }
 
-/* 暂停：降饱和。3 vpx 宽画不出虚线断口，故只做褪色（ADR-003 §2.7） */
+/*
+ * 暂停：降饱和 + 断口（GLOSSARY §3「暂停」）。
+ *
+ * 3 vpx 的厚度画不出虚线边框，但沿**长度方向**打横断口是画得出来的：每 4 vpx 一段
+ * 实色、4 vpx 一段空。断口是这个状态的形状语言，光靠"暗一点"不够——橙与灰在
+ * 3 vpx 宽的一根细线上，亮度差远比色相差显眼，用户读不出"停住了"。
+ *
+ * 断口用 `height` 而不是 `transform: scaleY`：填充块的 scaleY 会把图案一起拉伸
+ * （fill 10% 时每个断口变成 40 vpx），而暂停期间进度是冻结的，这一次布局只发生一次，
+ * 不违反"只动 transform"（那条约束针对每秒变化的运行态，ADR-001 §3 R3）。
+ */
+.halt {
+  display: none;
+}
+
 .column[data-tone='paused'] .fill {
-  background: var(--phase-paused);
-  filter: saturate(0.2) brightness(0.9);
+  background: transparent;
+}
+
+.column[data-tone='paused'] .halt {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--fill) * 100%);
+  background: repeating-linear-gradient(
+    to top,
+    var(--phase-paused) 0 calc(4 * var(--vpx)),
+    transparent calc(4 * var(--vpx)) calc(8 * var(--vpx))
+  );
+}
+
+.is-horizontal .column[data-tone='paused'] .halt {
+  right: auto;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--fill) * 100%);
+  height: 100%;
+  background: repeating-linear-gradient(
+    to right,
+    var(--phase-paused) 0 calc(4 * var(--vpx)),
+    transparent calc(4 * var(--vpx)) calc(8 * var(--vpx))
+  );
 }
 
 .column[data-tone='idle'] .fill {

@@ -1,4 +1,4 @@
-use crate::models::timer::{Status, TimerConfig, TimerState, TimerView, TodayRounds};
+use crate::models::timer::{Phase, Status, TimerConfig, TimerState, TimerView, TodayRounds};
 use crate::services::settings_service::SettingsStore;
 use crate::services::timer_service::TimerService;
 use std::sync::Mutex;
@@ -158,6 +158,21 @@ fn persist(app: &AppHandle, state: &TimerState, today: &TodayRounds) -> Result<(
     store.set_today_rounds(today)
 }
 
+/// 命中 `eyeReminderEveryRounds` 就遮屏一次；`0` = 不遮屏（ADR-009 §2）。
+///
+/// 失败只记日志：遮屏是**提醒的执行**，起不来不该影响计时，也不该回写任何计时状态
+/// （AGENTS 铁律 6）。
+fn open_eye_mask(app: &AppHandle, config: &TimerConfig, completed_rounds: u32) {
+    let every = config.eye_reminder_every_rounds;
+    if every == 0 || completed_rounds % every != 0 {
+        return;
+    }
+
+    if let Err(error) = crate::services::mask_service::show(app, config) {
+        eprintln!("[prismbar] 打开遮屏失败：{error}");
+    }
+}
+
 /// 1Hz 调度（ADR-004 §8）：只在 `running` 时推进，负责"到点判定"与发 `timer:tick`。
 ///
 /// 由 `lib.rs` 起一条常驻线程调用。切换了阶段要落盘并补发事件——事件丢了前端还能靠
@@ -174,11 +189,13 @@ pub fn scheduler_tick(app: &AppHandle) -> Result<(), String> {
     // 临时值在语句结束就没了（E0716）。
     let timer = app.state::<Mutex<TimerService>>();
 
-    let (advanced, view, state, today) = {
+    let (advanced, before_phase, view, state, today) = {
         let mut service = timer.lock().map_err(|_| "计时状态已损坏".to_string())?;
+        let before = service.state().phase;
         let advanced = service.advance_if_due(&config);
         (
             advanced,
+            before,
             service.view(&config),
             service.state(),
             service.today(),
@@ -189,9 +206,14 @@ pub fn scheduler_tick(app: &AppHandle) -> Result<(), String> {
         persist(app, &state, &today)?;
         app.emit(TIMER_STATE_CHANGED, &view)
             .map_err(|e| format!("广播计时状态失败：{e}"))?;
-        // 阶段切换是护眼提醒的触发点（ADR-004 §8）：M4 的遮屏监听这条事件。
+        // 阶段切换是护眼提醒的触发点（ADR-004 §8）
         app.emit(TIMER_PHASE_CHANGED, &view)
             .map_err(|e| format!("广播阶段切换失败：{e}"))?;
+
+        // 只有"专注自然走完、进入休息"才遮屏：跳过与提前结束不算走完（ADR-004 §3）。
+        if before_phase == Phase::Focus && view.phase != Phase::Focus {
+            open_eye_mask(app, &config, view.completed_focus_rounds);
+        }
     }
 
     // 只在跑的时候刷新：idle 与 paused 的画面不变，每秒发一条就是白噪音

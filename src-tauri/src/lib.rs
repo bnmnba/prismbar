@@ -4,6 +4,7 @@ mod services;
 
 use models::layout::BarLayout;
 use services::clock_service::Clock;
+use services::mask_service::MaskService;
 use services::settings_service::SettingsStore;
 use services::timer_service::TimerService;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +19,7 @@ static PANEL_FOCUSED: AtomicBool = AtomicBool::new(false);
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // 面板失焦即收起：它是悬浮层，不是常驻窗口（ADR-002 §2.10）。
+        // 面板失焦即收起：它是悬浮层，不是常驻窗口（ADR-002 §2.3）。
         // 挂在应用级而不是面板窗口上：`on_window_event` 要等事件循环，
         // 在创建窗口的 async 命令里注册会拖住那次创建（见 panel_service::ensure）。
         .on_window_event(|window, event| {
@@ -30,6 +31,14 @@ pub fn run() {
                 tauri::WindowEvent::Focused(false) => {
                     if !PANEL_FOCUSED.load(Ordering::SeqCst) {
                         return;
+                    }
+                    // 点到的是自己的柱体：这次失焦只是"开关面板"的第一步，收起交给
+                    // 那一次点击的 `panel_toggle`。不排除它的话，面板会在按下时被这里
+                    // 收起、松手后又被 toggle 判成"没开"重新打开。
+                    if let Some(bar) = window.app_handle().get_webview_window("bar") {
+                        if services::window_service::is_foreground_webview(&bar) {
+                            return;
+                        }
                     }
                     // 前景仍是自己 → 这条失焦是排队延迟造成的假信号，不算数。
                     // 真点了别的应用时前景已经变了，才收起。
@@ -56,6 +65,7 @@ pub fn run() {
             app.manage(Mutex::new(store));
             app.manage(Mutex::new(layout));
             app.manage(Mutex::new(commands::panel::PanelState::default()));
+            app.manage(Mutex::new(MaskService::default()));
             app.manage(Mutex::new(TimerService::restore(
                 timer_state,
                 today,
@@ -63,13 +73,15 @@ pub fn run() {
             )));
 
             // 1Hz 计时推进（ADR-004 §8）。阻塞在 sleep 上，空闲时零 CPU；
-            // 进程退出就结束，不需要额外的停止信号。
+            // 进程退出就结束，不需要额外的停止信号。遮屏的到期判定搭同一条时钟——
+            // 它是"提醒的执行"，不回写计时状态，但没必要再养一条线程。
             let ticker = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(1000));
                 if let Err(error) = commands::timer::scheduler_tick(&ticker) {
                     eprintln!("[prismbar] 计时调度失败：{error}");
                 }
+                services::mask_service::tick(&ticker);
             });
 
             // 柱窗口在 tauri.conf.json 里是 visible=false，先定位再显示，
@@ -113,6 +125,8 @@ pub fn run() {
             commands::panel::panel_toggle,
             commands::panel::panel_close,
             commands::panel::panel_request,
+            commands::mask::mask_state,
+            commands::mask::mask_dismiss,
         ])
         .run(tauri::generate_context!())
         .expect("彩虹柱启动失败");

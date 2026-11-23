@@ -117,6 +117,88 @@ pub fn set_rect_no_activate(window: &WebviewWindow, rect: Rect) -> Result<(), St
         .map_err(|e| format!("设置窗口位置失败：{e}"))
 }
 
+/// 铺满给定矩形并顶到最上层，**不激活**。专给遮屏用。
+///
+/// 柱体本身是 TOPMOST，所以能盖住它的只有 TOPMOST 带的最上层——遮屏必须显式
+/// `HWND_TOPMOST`，不能只靠"窗口创建时设过置顶"。落位与抢焦点分开：要不要把
+/// 前台拿过来，由调用方决定（`bring_to_front`），这里只管几何与层级。
+#[cfg(windows)]
+pub fn cover_topmost(window: &WebviewWindow, rect: Rect) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+
+    let hwnd: HWND = window
+        .hwnd()
+        .map_err(|e| format!("取窗口句柄失败：{e}"))?
+        .0;
+
+    // SAFETY: hwnd 是活窗口句柄；只改位置、尺寸与层级，显式要求不激活。
+    let ok = unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+
+    if ok == 0 {
+        return Err("布置遮屏窗口失败".to_string());
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn cover_topmost(window: &WebviewWindow, rect: Rect) -> Result<(), String> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+
+    window
+        .set_size(PhysicalSize::new(rect.width as u32, rect.height as u32))
+        .map_err(|e| format!("设置窗口尺寸失败：{e}"))?;
+    window
+        .set_position(PhysicalPosition::new(rect.x, rect.y))
+        .map_err(|e| format!("设置窗口位置失败：{e}"))?;
+    window
+        .set_always_on_top(true)
+        .map_err(|e| format!("置顶遮屏失败：{e}"))?;
+    window.show().map_err(|e| format!("显示遮屏失败：{e}"))
+}
+
+/// 直接对窗口句柄调 `ShowWindow(SW_HIDE)`。
+///
+/// **`WebviewWindow::hide()` 对"用 `cover_topmost` 显示出来的窗口"是空操作**：tao 只在
+/// 它自己记的 `VISIBLE` 标志发生变化时才动窗口，而 raw `SetWindowPos(SWP_SHOWWINDOW)`
+/// 不会更新那个标志——于是 `hide()` 里 diff 为空、直接返回，遮屏永远收不起来。
+/// 显示与隐藏必须成对出自同一层：raw 显示就用 raw 隐藏。
+#[cfg(windows)]
+pub fn hide_forced(window: &WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    let hwnd: HWND = window
+        .hwnd()
+        .map_err(|e| format!("取窗口句柄失败：{e}"))?
+        .0;
+
+    // SAFETY: hwnd 是活窗口句柄；只改可见性，返回值是"之前是否可见"，不当作失败。
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn hide_forced(window: &WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| format!("收起窗口失败：{e}"))
+}
+
 /// 窗口在系统层面是否可见。
 ///
 /// 不用 Tauri 的 `is_visible()`：它读的是运行时的缓存标志，实测 `show()` 之后仍返回 false，
@@ -147,21 +229,40 @@ pub fn is_visible(window: &WebviewWindow) -> bool {
 /// `Focused(false)`，据此收起会让面板一开就没。判"要不要收起"必须问系统当前的前景窗口。
 #[cfg(windows)]
 pub fn is_foreground(window: &tauri::Window) -> bool {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-
     let Ok(handle) = window.hwnd() else {
         return false;
     };
-    let hwnd: HWND = handle.0;
 
-    // SAFETY: 纯查询，无副作用。
-    unsafe { GetForegroundWindow() == hwnd }
+    foreground_is(handle.0)
 }
 
 #[cfg(not(windows))]
 pub fn is_foreground(window: &tauri::Window) -> bool {
     window.is_focused().unwrap_or(false)
+}
+
+/// 同上，给 `WebviewWindow` 用（`WebviewWindow` 不 Deref 到 `Window`，所以单开一个入口）。
+/// 判据只有 `foreground_is` 一处。
+#[cfg(windows)]
+pub fn is_foreground_webview(window: &tauri::WebviewWindow) -> bool {
+    let Ok(handle) = window.hwnd() else {
+        return false;
+    };
+
+    foreground_is(handle.0)
+}
+
+#[cfg(not(windows))]
+pub fn is_foreground_webview(window: &tauri::WebviewWindow) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn foreground_is(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    // SAFETY: 纯查询，无副作用。
+    unsafe { GetForegroundWindow() == hwnd }
 }
 
 /// 把窗口推到前台并给它焦点。
@@ -427,14 +528,19 @@ where
 // 置顶重申（ADR-003 §2.6）
 //
 // 柱体创建时就是 TOPMOST，层级不会自己掉；但另一个 TOPMOST 窗口后激活、
-// 或 shell 弹层冒出来时，会短暂压在上面。这里在前台变化时检查一次：
-// 真被压住才把自己挪回 TOPMOST 带的最上层。
+// 或 shell 弹层冒出来时，会短暂压在上面。
 //
-// 为什么不用定时器：那是常驻轮询。钩子线程阻塞在 GetMessage 上，空闲时零 CPU。
+// 快路径是前台事件钩子，兜底是 1 Hz 超时：钩子可能装不上、事件可能在跨桌面
+// 切换时丢失，兜底把"被压住"的时长封在 1 秒内。两条路径共用同一判据
+// is_covered——判据为否时不动 z-order，所以兜底不会比事件路径更激进。
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 兜底检查周期（毫秒）：柱体被压住最多这么久就该回到 TOPMOST 带顶。
+#[cfg(windows)]
+const TOPMOST_RECHECK_MS: u32 = 1000;
 
 #[cfg(windows)]
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -444,9 +550,9 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 #[cfg(windows)]
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 
-/// 起一条线程盯前台变化，被压住就把柱窗口挪回最上层。
+/// 起一条线程盯前台变化，被压住就把柱窗口挪回最上层；另有 1 Hz 兜底。
 ///
-/// 线程活到进程结束；`GetMessage` 阻塞，不占 CPU。只对 `bar` 窗口调用。
+/// 线程活到进程结束，只在有事件或每 `TOPMOST_RECHECK_MS` 醒一次。只对 `bar` 窗口调用。
 #[cfg(windows)]
 pub fn keep_topmost(window: &WebviewWindow) -> Result<(), String> {
     use windows_sys::Win32::Foundation::HWND;
@@ -475,9 +581,11 @@ pub fn keep_topmost(_window: &WebviewWindow) -> Result<(), String> {
 
 #[cfg(windows)]
 unsafe fn run_foreground_hook() {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, TranslateMessage, MSG,
+        DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT, WM_QUIT,
     };
 
     // SAFETY: 回调函数签名与 WINEVENTPROC 一致；hmodWinEventProc 为 null 表示不注入 DLL。
@@ -493,48 +601,64 @@ unsafe fn run_foreground_hook() {
         )
     };
     if hook.is_null() {
-        eprintln!("[prismbar] 安装前台事件钩子失败，置顶重申不可用");
-        return;
+        // 钩子装不上时兜底仍然有效：下面的循环不依赖钩子。
+        eprintln!("[prismbar] 安装前台事件钩子失败，置顶改由每秒兜底检查维持");
     }
 
     // SAFETY: msg 是本函数的局部变量，由系统填充。
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     loop {
-        // SAFETY: 同上；取到 0（WM_QUIT）或 -1 就结束。
-        let result = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-        if result <= 0 {
+        // SAFETY: 不等待句柄，只等消息队列或超时。
+        let wait = unsafe {
+            MsgWaitForMultipleObjectsEx(0, std::ptr::null(), TOPMOST_RECHECK_MS, QS_ALLINPUT, 0)
+        };
+
+        if wait == WAIT_TIMEOUT {
+            reassert_topmost();
+            continue;
+        }
+        if wait != WAIT_OBJECT_0 {
+            // WAIT_FAILED 或其他唤醒源：记一行就结束，不空转。
+            eprintln!("[prismbar] 置顶线程等待失败：{wait}");
             break;
         }
-        // SAFETY: msg 已由 GetMessageW 填好。
-        unsafe {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+
+        // 抽干队列。PeekMessage 不像 GetMessage 会替我们拦下 WM_QUIT，得自己认。
+        let mut quit = false;
+        loop {
+            // SAFETY: msg 由 PeekMessageW 填充。
+            let has = unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) };
+            if has == 0 {
+                break;
+            }
+            if msg.message == WM_QUIT {
+                quit = true;
+                break;
+            }
+            // SAFETY: msg 已填好。
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if quit {
+            break;
         }
     }
 
-    // SAFETY: hook 是刚成功安装的句柄。
-    unsafe { UnhookWinEvent(hook) };
+    if !hook.is_null() {
+        // SAFETY: hook 是刚成功安装的句柄。
+        unsafe { UnhookWinEvent(hook) };
+    }
 }
 
-/// `WINEVENT_OUTOFCONTEXT` 的回调在本线程的消息泵里执行，所以可以在这里直接动窗口。
+/// 柱体被压住就挪回 TOPMOST 带顶。事件回调与 1 Hz 兜底共用这一条路径。
 #[cfg(windows)]
-unsafe extern "system" fn foreground_hook(
-    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
-    event: u32,
-    _hwnd: windows_sys::Win32::Foundation::HWND,
-    _id_object: i32,
-    _id_child: i32,
-    _thread: u32,
-    _time: u32,
-) {
+fn reassert_topmost() {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
-
-    if event != EVENT_SYSTEM_FOREGROUND {
-        return;
-    }
 
     let raw = BAR_HWND.load(Ordering::SeqCst);
     if raw == 0 {
@@ -561,15 +685,32 @@ unsafe extern "system" fn foreground_hook(
     }
 }
 
+/// `WINEVENT_OUTOFCONTEXT` 的回调在本线程的消息泵里执行，所以可以在这里直接动窗口。
+#[cfg(windows)]
+unsafe extern "system" fn foreground_hook(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    _hwnd: windows_sys::Win32::Foundation::HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if event != EVENT_SYSTEM_FOREGROUND {
+        return;
+    }
+    reassert_topmost();
+}
+
 /// 柱窗口是否被别的窗口盖住：沿 z-order 往前找，有可见、未最小化、与柱体相交的就算。
 ///
-/// 不做"前台变了就重申"：那样每次切窗口都白动一次 z-order，
-/// 还会把开始菜单、通知中心这类弹层顶掉（ADR-003 §2.6）。
+/// 判据为否时不动 z-order：正常使用时柱体在最上层，1 Hz 兜底只多一次空遍历。
 #[cfg(windows)]
 unsafe fn is_covered(bar: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindow, GetWindowRect, IsIconic, IsWindowVisible, GW_HWNDPREV,
+        GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GW_HWNDPREV,
     };
 
     // SAFETY: bar 是活句柄，GetWindowRect 只写这个局部结构。
@@ -577,6 +718,9 @@ unsafe fn is_covered(bar: windows_sys::Win32::Foundation::HWND) -> bool {
     if unsafe { GetWindowRect(bar, &mut bar_rect) } == 0 {
         return false;
     }
+
+    // 自己进程的窗口不算"盖住"：遮屏是自家窗口，把它当遮挡会让我们把柱体顶到遮屏之上
+    let own_pid = unsafe { GetCurrentProcessId() };
 
     // 只看有限几步：z-order 上方真有一堆窗口时，头几十个足够判断
     let mut above = unsafe { GetWindow(bar, GW_HWNDPREV) };
@@ -590,8 +734,13 @@ unsafe fn is_covered(bar: windows_sys::Win32::Foundation::HWND) -> bool {
         let minimized = unsafe { IsIconic(above) } != 0;
 
         if visible && !minimized {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(above, &mut pid) };
             let mut rect: RECT = unsafe { std::mem::zeroed() };
-            if unsafe { GetWindowRect(above, &mut rect) } != 0 && overlaps(&rect, &bar_rect) {
+            if pid != own_pid
+                && unsafe { GetWindowRect(above, &mut rect) } != 0
+                && overlaps(&rect, &bar_rect)
+            {
                 return true;
             }
         }

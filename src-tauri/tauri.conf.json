@@ -27,6 +27,23 @@
         "focus": false,
         "visible": false,
         "dragDropEnabled": false
+      },
+      {
+        "label": "mask",
+        "title": "彩虹柱 · 护眼",
+        "width": 480,
+        "height": 320,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

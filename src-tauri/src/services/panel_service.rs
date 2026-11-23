@@ -27,6 +27,22 @@ pub fn existing(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("panel")
 }
 
+/// 收起面板；本来就没开时什么也不做。
+///
+/// 返回值是**收起之前**是否开着——调用方据此判断"这一下点击算收起，不是打开"。
+/// 只 hide 不销毁窗口：页面状态、滚动位置都保留。
+pub fn hide_if_open(app: &AppHandle) -> Result<bool, String> {
+    let Some(window) = existing(app) else {
+        return Ok(false);
+    };
+    if !window_service::is_visible(&window) {
+        return Ok(false);
+    }
+
+    window.hide().map_err(|e| format!("收起面板失败：{e}"))?;
+    Ok(true)
+}
+
 /// 取面板；没有就建一个（先不显示）。
 ///
 /// **必须在 async 命令里调用**：`build()` 会等 WebView2 初始化完成，

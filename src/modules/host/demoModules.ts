@@ -13,7 +13,7 @@ import type { ConfigValues, TimerView } from '../../services/timerService'
 import { clampColumns, idleSpec } from './barSpec'
 
 /**
- * 应用设置：唯一由模块系统承载壳自身的模块（ADR-002 §2.12）。
+ * 应用设置：唯一由模块系统承载壳自身的模块（ADR-002 §2.5）。
  *
  * 它没有运行页、不在切换条上，那条柱恒沉底并承担**兜底**职责——
  * 吃掉屏幕边缘画不出来的几个像素（ADR-003 §2.4.2）。
@@ -36,6 +36,10 @@ export type SettingItem =
   | { kind: 'minutes'; label: string; key: string; note: string | null }
   /** 整数个 */
   | { kind: 'count'; label: string; key: string; note: string | null }
+  /** 秒：**不换算成分钟**（遮屏只有几十秒，编辑分钟会变成 0） */
+  | { kind: 'seconds'; label: string; key: string; note: string | null }
+  /** 布尔开关：写回 `true` / `false` */
+  | { kind: 'toggle'; label: string; key: string; note: string | null }
   /**
    * 一句话里嵌几个可编辑数字：`template` 里的 `{0}` `{1}` 依次对应 `fields`。
    * 护眼提醒就是这种——「每 {0} 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」，
@@ -64,29 +68,26 @@ export interface ModuleEntry {
   name: string
   /** 面板列表里的一行说明。**不写具体分钟数**——那些值用户能改，写死就会自相矛盾 */
   summary: string
-  /** 清单 `removable`：内置模块为 false（可隐藏、可排序，不可删除） */
-  removable: boolean
   /**
-   * 清单 `bar`：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底；
+   * 柱的声明：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底；
    * `source` 说明运行时数据从哪来——宿主只认这个类型，不认模块 id（铁律 17）。
    */
   bar: { renders: boolean; width: number; pin: 'last' | null; source: 'timer' | 'static' }
-  /** 清单 `panel.tab`：切换条上有没有入口。`false` 要求同时没有运行页 */
+  /** 切换条上有没有入口。`false` 要求同时没有运行页 */
   tab: boolean
   spec: BarSpec
   /**
-   * 运行页；`null` = 作者没做，点击柱条落到设置页。
+   * 运行页；`null` = 模块没有运行页，点击柱条落到设置页。
    *
-   * `kind` 是**临时契约**：内置模块的运行页现在由宿主内渲染（等 iframe 化后
-   * 这一页整块搬到模块自己的 HTML 里）。宿主只认 `kind`，不认模块 id。
+   * `kind` 说明要哪一种页面；宿主只认它，不认模块 id（铁律 17）。
    */
   runPage: { kind: 'timer' } | null
-  /** 设置页；`null` = 作者没做，「我的」里那一行就没有 `›` */
+  /** 设置页；`null` = 模块没有设置页，「我的」里那一行就没有 `›` */
   settingsPage: ModuleSettingsPage | null
 }
 
 /**
- * 内置模块的**样本数据**：M1.5 接上模块清单后这里整块换成注册表。
+ * 内置模块注册表（ADR-002）。加功能 = 在这里加一条。
  *
  * 一个模块一条柱（AGENTS 铁律 14）。护眼是番茄钟的附带功能与设置，
  * 不是第二个模块——它在番茄钟的设置页里，没有自己的柱。
@@ -96,7 +97,6 @@ export const MODULES: ModuleEntry[] = [
     id: 'timer',
     name: '番茄钟',
     summary: '专注、短休、长休三段循环；护眼提醒按番茄钟的节奏触发',
-    removable: false,
     bar: { renders: true, width: 3, pin: null, source: 'timer' },
     tab: true,
     // 静态部分：颜色与图层。进度 / 阶段 / 暂停由 `bar.source: 'timer'` 在运行时覆盖
@@ -124,9 +124,21 @@ export const MODULES: ModuleEntry[] = [
         {
           kind: 'inline',
           label: '护眼提醒',
-          template: '每 {0} 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒',
-          fields: ['eyeReminderEveryRounds'],
-          note: '触发点是番茄钟走完、进入休息的那一刻，不在专注中途。遮屏本体属 M4，现在只保存这个轮次。',
+          template: '每 {0} 个番茄钟结束、进入休息时，遮挡屏幕 {1} 秒',
+          fields: ['eyeReminderEveryRounds', 'eyeMaskSeconds'],
+          note: '触发点是专注走完、进入休息的那一刻，跳过与提前结束都不算。第一个数填 0 就不遮屏。',
+        },
+        {
+          kind: 'toggle',
+          label: '遮屏可提前结束',
+          key: 'eyeMaskUnlockable',
+          note: '关掉之后只能等时间到，遮屏自己消失。',
+        },
+        {
+          kind: 'seconds',
+          label: '多久后可提前结束',
+          key: 'eyeMaskUnlockAfterSeconds',
+          note: '遮屏开始后等这么久，"提前结束"才可以点。0 表示一出现就能点。',
         },
       ],
       config: { load: getTimerConfig, save: updateTimerConfig },
@@ -137,12 +149,11 @@ export const MODULES: ModuleEntry[] = [
     id: PREFS_MODULE_ID,
     name: '应用设置',
     summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
-    removable: false,
     // 宽度由 `bar.guardWidth` 决定，这里只是还没有度量值时的初值
     bar: { renders: true, width: 2, pin: 'last', source: 'static' },
     tab: false,
     spec: idleSpec(PREFS_MODULE_ID),
-    // 没有运行页：点它那条柱落到这一页（ADR-002 §2.10 规则 4）
+    // 没有运行页：点它那条柱落到这一页（ADR-002 §2.3 规则 3）
     runPage: null,
     settingsPage: {
       items: [
@@ -215,7 +226,7 @@ export function buildColumns(
  * 柱的 spec = 模块声明的静态部分（颜色、图层）+ 运行时数据（进度、阶段、暂停）。
  *
  * `bar.source` 说明这条柱的数据从哪来：宿主只认这个类型，**不认模块 id**
- * （AGENTS 铁律 17）。将来第二个计时类模块接进来，改清单即可，不必动宿主。
+ * （AGENTS 铁律 17）。将来第二个计时类模块接进来，加一条声明即可，不必动宿主。
  * `source: 'static'` 的柱用模块自己声明的那份 spec（比如兜底柱恒满格）。
  */
 function runtimeSpec(module: ModuleEntry, timer: TimerView | null): BarSpec {

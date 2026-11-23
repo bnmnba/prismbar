@@ -8,7 +8,9 @@ edition = "2024"
 [lib]
 # Windows 上 bin 与 lib 同名会冲突，故 lib 加后缀
 name = "prismbar_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 只产 rlib。staticlib / cdylib 是 Tauri 移动端模板的要求，桌面端每次编译仍会多出
+# 697MB 的 prismbar_lib.lib + 64MB 的 pdb + 一次 dll 链接，纯负担；真上移动端时再加回。
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -30,6 +32,11 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+# dev 构建的调试信息只要行号级（debug = 2 是默认值）：全量调试信息下 rlib 302MB、
+# exe 的 pdb 111MB，每次链接都要重写百余 MB。需要看变量时临时改回 2。
+[profile.dev]
+debug = 1
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

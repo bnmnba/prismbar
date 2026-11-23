@@ -7,10 +7,10 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；剩下 SQLite 三表与 Session 记录 |
+| 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；遮屏（M4 的护眼提醒）已落地；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**56 passed**）均通过（2026-11-22 21:20） |
-| 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
+| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**60 passed**）、`cargo check` 零告警均通过（2026-11-22 23:00） |
+| 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发；压完之后放着不管，1 秒内应自己回到上面；开始菜单/通知中心展开时柱体没被兜底顶到其上方，若被顶上去就在 `is_covered` 里排除 shell 弹层）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起 |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
 | 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中 |
 
@@ -20,11 +20,11 @@
 
 **A. 应用设置模块**
 
-- **兜底柱改成应用设置的柱**：模块 id `prefs`，`edge-guard` 这个名字不再存在。它 `removable:false` + `bar.renders:true` + `bar.pin:"last"` + `panel.run:false` + `panel.tab:false`，宿主不认识这个 id（ADR-002 §2.12）。
+- **兜底柱改成应用设置的柱**：模块 id `prefs`，`edge-guard` 这个名字不再存在。它 `bar.renders:true` + `bar.pin:"last"` + `tab:false` + `runPage:null`，宿主不认识这个 id（ADR-002 §2.5）。
 - **两个柱宽分开**：`bar.tickWidth`（2–6，全局）与 `bar.guardWidth`（**0–12**，按「屏幕 × 边」各存）。默认都是 2，但改一个不动另一个（ADR-003 §2.4.2）。兜底宽度可以是 0 = 这条边不要兜底柱：那条柱在 `clampColumns` 里被滤掉（不是"0 像素宽的柱"），应用设置改从「我的」进；柱体厚度不会因此变 0（至少留一条占位柱）。
 - **缩放可写**：`ui_set_scale` 写盘后会重设柱窗矩形、重摆面板并广播。面板的 `--vpx` 用 `max(scale, 1)`，不跟着缩小（ADR-011 §2.7）。
 - **开机启动**：`app_get_autostart` / `app_set_autostart` 直写 `HKCU\…\Run`，没有引入新依赖。**开发构建下 `available: false`**，设置页的开关禁用并说明。
-- **置顶重申**：`window_service::keep_topmost` 起一条线程挂 `EVENT_SYSTEM_FOREGROUND`，只在"真被压住"时把柱窗挪回 TOPMOST 带顶（ADR-003 §2.6）。
+- **置顶重申**：`window_service::keep_topmost` 起一条线程，前台事件是快路径，`MsgWaitForMultipleObjectsEx` 的 1 秒超时做兜底；两条路径共用 `is_covered`，只在"真被压住"时把柱窗挪回 TOPMOST 带顶（ADR-003 §2.6）。
 - **「我的」行尾 `›`**：只有有设置页的模块才有；没有设置页的行 `disabled`。
 - 面板尺寸夹到工作区 90%，缩放拉到 3.0 也不会比屏幕高。
 - **修掉「× 点了没反应」**：标题栏的 `@pointerdown` 会在按钮上冒泡触发 `startDragging()`，
@@ -59,20 +59,32 @@
 - **右键 = onToggle**：走 `bar.source` 判断要不要接，按状态 开跑 / 暂停 / 继续。
 - **还没做**：SQLite 三表、`focus_sessions`（Session 记录）、`currentSessionId` 恒为 null、`timer:completed` 事件、ADR-004 §10 的 7 项跨进程测试（休眠/杀进程/改系统时间）。
 
-接手第一件事：`pnpm tauri dev`，右键点番茄钟那条柱 → 应从 0 开始长；再右键暂停，柱体应变暗且有断口；等 25 分钟（或把专注改成 1 分钟）看是否自动进短休、运行页"今日"是否 +1。任何一步不对，先看 `services/timer_service.rs` 的 `finish_phase` 与 `scheduler_tick` 的锁顺序（settings → timer → settings）。
+接手第一件事：`pnpm tauri dev`，右键点番茄钟那条柱 → 应从 0 开始长；再右键暂停，柱体应变成**灰色断口**；等 25 分钟（或把专注改成 1 分钟）看是否自动进短休、运行页"今日"是否 +1、遮屏是否出现。任何一步不对，先看 `services/timer_service.rs` 的 `finish_phase`、`scheduler_tick` 的锁顺序（settings → timer → settings）与 `services/mask_service.rs`。
+
+**D. 本轮（2026-11-22 深夜）：四个观感/行为问题 + 一个待验的遮挡问题**
+
+- **暂停色与运行色分开**：`--phase-paused` 从 `#9aa0a6` 压到 `#6b7079`（比空态灰亮一档、比任何阶段色都暗），并在暂停态给柱条画**断口**（`BarRail` 的 `.halt`，4 vpx 实 / 4 vpx 空）。断口用 `height` 不用 `scaleY`：scaleY 会把图案一起拉伸（fill 10% 时断口变 40 vpx），而暂停期间进度是冻结的，这一次布局只发生一次。
+- **兜底柱右键顺延**：`BarView.toggleTimer` 在点到没有 `onToggle` 的柱时，顺延给第一条 `bar.source === 'timer'` 的柱（ADR-003 §2.3 / §2.4.2 同步改）。原先右键兜底柱是"设计上无动作"，实测就是"坏了"。
+- **面板按钮统一**：去掉主按钮的实心反白（它在暗色细线的页面里独占一块亮面、也比别的控件大一圈），高度/内边距/字号收进 `--btn-h` / `--btn-pad` / `--btn-font`，主次只差描边与文字色。
+- **遮屏（M4）**：新增 `mask` 窗口（`tauri.conf.json` 常驻隐藏）+ `services/mask_service.rs` + `commands/mask.rs`（`mask_state` / `mask_dismiss`）+ `MaskView.vue`。配置从"七个键"扩到"九个键"：`eyeMaskSeconds`（3–120，默认 20）、`eyeMaskUnlockable`（默认开）、`eyeMaskUnlockAfterSeconds`（0–60 且 ≤ 时长）；`eyeReminderEveryRounds` 下限放到 **0 = 不遮屏**，否则"所有提醒可关"落不了地。到期由 1Hz 调度线程判定（不另起线程），`Instant` 计时、改系统时间不影响。
+- **待验：柱体被遮挡后不自己回来**（打开"我的电脑"后柱消失，点桌面才回来）。柱窗是 TOPMOST，普通窗口理论上盖不住；`keep_topmost` 的 `is_covered` 只看柱之上（也就是 TOPMOST 带）的窗口，所以它**永远不会**因为一个普通窗口报"被压住"。可疑点是 WebView2/Chromium 的**原生遮挡检测**：透明窗口被整块遮住后渲染被挂起，恢复时又不主动重绘，于是看起来"消失"。下一步：给 `bar` 窗口加 `additionalBrowserArgs: --disable-features=CalculateNativeWinOcclusion`（或进程级 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`）复现一次；若仍复现，再查 `EVENT_SYSTEM_FOREGROUND` 回调与窗口上屏之间的竞态（补一次 250ms 延迟重申）。**未改代码，等复现结论。**
+
+**E. 左键 = 面板开关；遮屏到点收不起来（2026-11-23，均已实机自测）**
+
+- **开关判定放在"点击"**：按下不改状态；松手后 `panel_toggle` 问系统可见性（`panel_service::hide_if_open`），可见就收起。判定放在按下会与"失焦即收起"抢跑，表现就是"按下关了、松手又冒出来"。
+- **失焦收起排除柱体**：`lib.rs` 的 `Focused(false)` 里，前景是 `bar` 窗口就不收起——那一下是"开关面板"的第一步，收起只能由这次点击决定。
+- **拖动结束收起面板**：拖动不产生点击，否则面板会停在柱体的旧位置。
+- **遮屏收不起来（真 bug）**：`window.hide()` 对"用 raw `SetWindowPos` 显示的窗口"是空操作——tao 记的 `VISIBLE` 仍是 false，`hide()` 的 diff 为空直接返回。新增 `window_service::hide_forced`（raw `ShowWindow(SW_HIDE)`），到期与提前结束都走它。
+- **自测**（`tmp/selftest.tmp.ps1`：release exe + `mouse_event` + 枚举窗口）：点柱→开；只按下不松开→**不关**；松开→关；再点→开；再点→关。遮屏 4 秒：t+58s 出现、t+62s 消失；提前结束：点按钮后立即消失。
+- **插件概念已去掉**（ADR-002 2026-11-23 修订）：不做安装/卸载/市场/沙箱/清单/分仓，`MODULES` 就是注册表。原 ADR-012 已删除。
 
 ## 二、可立即推进
 
-1. **M1.5 模块壳剩余部分**（ADR-002）
-   - `plugins/` 扫描与惰性校验、`modules.json` 缓存重建
-   - 「我的」里的**装 / 删 / 排序**：`⠿` 拖动排序、删除可撤销、`packages/` 可添加列表、文件对话框选 zip
-     （现在这三件事在「我的」页里还没有按钮——`MODULES` 是样本数据，做了管理动作也是假动作）
-   - iframe 沙箱 + `postMessage` RPC + `permissions` 白名单 + `bar.onToggle`
-   - 模块清单接上后替换 `src/modules/host/demoModules.ts` 整块；`removable` / `bar` / `panel` 三组字段按 ADR-002 §2.6 校验
-2. **M2 剩下的持久化**（ADR-007）：**配置块与状态机都已完成**（七个 `timer_*` 命令 + `timer.config` / `timer.state` / `timer.today` 三个键）。剩下 SQLite 三表、`focus_sessions` 落每条 Session、`currentSessionId`、ADR-004 §10 的 7 项恢复测试（休眠 / 杀进程 / 改系统时间 / 跨天）。
+1. **M2 剩下的持久化**（ADR-007）：**配置块与状态机都已完成**（七个 `timer_*` 命令 + `timer.config` / `timer.state` / `timer.today` 三个键）。剩下 SQLite 三表、`focus_sessions` 落每条 Session、`currentSessionId`、ADR-004 §10 的 7 项恢复测试（休眠 / 杀进程 / 改系统时间 / 跨天）。
    `timer.state` 与 `timer.today` 进库时键名不变，前端不用动。
-3. **装饰层 `frame`**：`edge-strip` 已随细条做完，`frame` 等真有模块需要时再实现。
-4. **应用设置还差的两项**（ADR-002 §2.12 暂不列）：打开数据目录（要 `opener` 能力）、恢复默认（只在真有人要求时加，它会一键抹掉调好的兜底宽度）。
+2. **装饰层 `frame`**：`edge-strip` 已随细条做完，`frame` 等真有模块需要时再实现。
+3. **应用设置还差的两项**（ADR-002 §2.5 暂不列）：打开数据目录（要 `opener` 能力）、恢复默认（只在真有人要求时加，它会一键抹掉调好的兜底宽度）。
+4. **`PanelView.vue` 拆分（1278 行）**：一个文件里塞了运行页 / 设置页 / 我的页 + 表单引擎 + 步进器 + 模板字符串解析 + 键盘处理。按页拆成三个 SFC + 一个 `usePanel` composable；`templateParts` / `inlineKey` 抽到 `modules/host/`。这是 JS 侧该承担的复杂度，拆完 Rust 一行不动（ADR-005 §4）。
 
 ## 三、已知偏差与硬限制
 
@@ -80,9 +92,9 @@
 |---|---|---|
 | 拖动激活 | 拖动与几何变更都用 `SetWindowPos(SWP_NOACTIVATE)` | 换回 Tauri 的 `set_position` 会把焦点抢走 |
 | 两处 3px 阈值 | 前端判点击、Rust 判是否搬窗口 | 同一口径写了两遍，改阈值时两处一起改 |
-| 样本模块 | `demoModules.ts` 两个模块（`timer` / `prefs`） | 仓库里唯一的假数据，M1.5 由模块清单替代 |
-| 「我的」只有列表，没有管理按钮 | 装 / 删 / 排序等 M1.5 | 行结构与 `›` 已按 ADR-002 §2.11 做好，接上仓库即可填动作 |
-| 没有设置页的行整行不可点 | `disabled` | 删除 / 拖动接上后要重新看这一行的命中区，别让它彻底变死行 |
+| 模块注册表 | `demoModules.ts` 两个模块（`timer` / `prefs`） | 没有插件与清单：加功能就在 `MODULES` 里加一条（ADR-002） |
+| 「我的」没有管理动作 | 不做（ADR-002 §2.4） | 没有插件就没有"我装了什么"；行结构与 `›` 已定稿 |
+| 没有设置页的行整行不可点 | `disabled` | 与 ADR-002 §2.4 一致：没有设置页就没有 `›` |
 | 兜底宽度只有当前边能改 | 存储按「屏幕 × 边」，UI 只编辑当前边 | V0.1 单屏，够用；多屏时再决定要不要在设置页选边 |
 | 开机启动只在 release 可用 | `cfg!(debug_assertions)` 判定 | dev 的 exe 在 `target/debug`，写进注册表会留下一个失效启动项 |
 | 置顶挡不住独占全屏与 UAC | 重申只解决"被另一个 TOPMOST 抢到上面" | 无边框全屏的游戏/播放器**会被柱体盖住**，这是"始终可见"的代价 |
@@ -91,8 +103,8 @@
 | `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*` / `timer_*`），等 SQLite 落地再统一 |
 | 没有 Session 记录 | `currentSessionId` 恒为 null，不进 `focus_sessions` | 统计（M6）与"每轮都留痕"都要它；SQLite 三表落地时补 |
 | `timer:completed` 事件暂不发 | 阶段切换只发 state-changed + phase-changed | 它属于统计口径（M6），那时与 `focus_sessions` 一起接 |
-| 内置模块的运行页由宿主内渲染 | `runPage.kind: 'timer'`，模板在 `PanelView.vue` | 临时形态：宿主只认 `kind` 不认 id，iframe 化后整页搬进模块自己的 HTML（ADR-002 §2.10 规则 6） |
-| 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 模块系统接上后换成 iframe RPC；`items` 声明结构不用变，只换这两个函数从哪来 |
+| 运行页由宿主内渲染 | `runPage.kind: 'timer'`，模板在 `PanelView.vue` | 宿主只认 `kind` 不认 id；加页面 = 加一个 `kind` 分支 + 一个模板 |
+| 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 只有内置模块，直接调 `timer_*` 命令；`items` 声明与这两个函数分开，以后换实现不动声明 |
 | 吃掉屏幕边缘 2 vpx | 主动接受，可关 | 兜底宽度可设到 0（那条柱直接不画）；位置选择交给用户 |
 
 ## 四、未决
@@ -101,10 +113,8 @@
 2. `length` 默认 90 vpx 是否偏短？需要真实用一轮。
 3. `ui.scale` 与 `length` 两个旋钮都能改变视觉大小，用户可能觉得重复。是否把 `length` 收进"柱体"设置、`ui.scale` 收进"外观"设置？
 4. 要不要加**单实例保护**？曾出现两个 `prismbar.exe` 同时跑（Vite 端口冲突后留下的进程），两个实例会抢同一个 `settings.json` 与同一条边。
-5. 外部模块的模板工程（作者起步用）还没做，M1.5 之后再说。
-6. 面板已开在某模块的**设置页**时，再点那一条柱：收起（现状），还是切回该模块的运行页？两种都能解释成"我要用它"，等真实用一轮再定。
-7. 横向贴边（上/下边）时，点中位置容易落在最外那条柱上。合并成应用设置后"点开设置"不再算意外，但"想点番茄钟却开了设置"仍是真风险，等真实用一轮看要不要把它从命中里排掉。
-8. 置顶重申要不要给"全屏时让位"的反向偏好？它需要全屏检测（SetWinEventHook 不够，要判前台窗口是否覆盖整块屏），属 M4 的范围。
+5. 横向贴边（上/下边）时，点中位置容易落在最外那条柱上。合并成应用设置后"点开设置"不再算意外，但"想点番茄钟却开了设置"仍是真风险，等真实用一轮看要不要把它从命中里排掉。
+6. 置顶重申要不要给"全屏时让位"的反向偏好？它需要全屏检测（SetWinEventHook 不够，要判前台窗口是否覆盖整块屏），属 M4 的范围。
 
 ## 五、文档欠账
 

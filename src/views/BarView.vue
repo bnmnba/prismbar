@@ -99,11 +99,17 @@ async function onPointer(payload: PointerPayload) {
  * 柱体右键 = 该模块的 `onToggle`。计时模块按当前状态决定动作：
  * 未开始就开跑，在跑就暂停，暂停就继续（ADR-003 §2.1 的两动作点击）。
  *
- * 用 `bar.source` 判断这个模块认不认右键，不写死 id（AGENTS 铁律 17）。
+ * 点到的柱没有 `onToggle`（兜底柱就是这种）时**顺延给第一条声明了 `onToggle` 的柱**：
+ * 整条边条是同一个入口，右键落在兜底柱上没反应，用户只会当成坏了——而兜底柱恰恰是
+ * 最外侧、最容易被右键点到的位置。判定只看 `bar.source`，不写死模块 id（AGENTS 铁律 17）。
  */
 async function toggleTimer(moduleId: string) {
-  const module = MODULES.find((entry) => entry.id === moduleId)
-  if (module?.bar.source !== 'timer') return
+  const clicked = MODULES.find((entry) => entry.id === moduleId)
+  const module =
+    clicked?.bar.source === 'timer'
+      ? clicked
+      : MODULES.find((entry) => entry.bar.source === 'timer')
+  if (module === undefined) return
 
   const status = timerState.value?.status
   try {
