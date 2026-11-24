@@ -156,6 +156,19 @@ function onPointerDown(event: PointerEvent) {
   width: 100%;
 }
 
+/*
+ * 最后一条恒为兜底柱（ADR-003 §2.4 / §2.4.2），它吸掉厚度换算的零头。
+ *
+ * 窗口厚度是 Rust 用 `round(Σ柱宽 × uiScale × dpr)` 算的，CSS 这边是 `Σ柱宽 × --vpx`：
+ * 只要两侧的 `uiScale` 是同一个，差就只剩取整那不到 1 px。这不到 1 px 若落在最后一条柱
+ * **之外**，就是一条透明缝——刻度是 `height/width: 100%`，量的是窗口而不是柱，于是看着
+ * 像"起止刻度比兜底柱更长"。让它长在兜底柱上，失配最多表现为兜底柱胖一点。
+ * 方向不用分支：四条边上"主轴末端"永远是屏幕边缘那一侧（§2.4 顺序）。
+ */
+.column:last-child {
+  flex-grow: 1;
+}
+
 /* 填充长 = 已过比例：只动 transform，不触发布局（ADR-001 §3 R3） */
 .fill {
   position: absolute;
@@ -237,6 +250,11 @@ function onPointerDown(event: PointerEvent) {
 /* 计时柱：独立色相，理由见 tokens.css 里 --tone-deadline 的注释（ADR-013 §3） */
 .column[data-tone='deadline'] .fill {
   background: var(--tone-deadline);
+}
+
+/* 计时超限：满格并转红。只有它会在柱体上"变红"——离线态刻意用灰，见文件末尾 */
+.column[data-tone='overdue'] .fill {
+  background: var(--tone-overdue);
 }
 
 .column:hover {

@@ -34,6 +34,24 @@ export function formatMoment(unixSeconds: number | null): string {
 }
 
 /**
+ * UTC 秒 → `11月24日 08:41`（本地时区）。行下的注解用这一版。
+ *
+ * 当年不写年份：注解只回答"哪天的几点"，年份是噪音；跨年才带年，否则"明年 3 月"
+ * 会看起来像今年。秒只在目标不在整分上时补出来（周期单位是「秒」的时候会这样）。
+ */
+export function formatMomentShort(unixSeconds: number): string {
+  const at = new Date(unixSeconds * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const day = `${at.getMonth() + 1}月${at.getDate()}日`
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`
+  const seconds = at.getSeconds() === 0 ? '' : `:${pad(at.getSeconds())}`
+
+  return at.getFullYear() === new Date().getFullYear()
+    ? `${day} ${time}${seconds}`
+    : `${at.getFullYear()}年${day} ${time}${seconds}`
+}
+
+/**
  * 毫秒跨度 → `3 天 2 时` / `5 时 20 分` / `42 分`。
  *
  * 计时读数的刻度是**分**：先取整再拆分，不会出现"60 分""24 时"这类进位尾巴。

@@ -46,9 +46,55 @@ pub const GUARD_WIDTH_DEFAULT: f64 = 2.0;
 pub const GUARD_WIDTH_MIN: f64 = 0.0;
 pub const GUARD_WIDTH_MAX: f64 = 12.0;
 
+/// 配置文件名。便携态与用户数据目录用同一个名字，区别只在"去哪个目录找它"（ADR-005 §5）。
+pub const SETTINGS_FILE: &str = "settings.json";
+
 /// 兜底宽度的一个格子：`"<monitorId>|<edge>"`，主显示器写 `"primary"`。
 fn guard_slot(monitor_id: Option<&str>, edge: Edge) -> String {
     format!("{}|{}", monitor_id.unwrap_or("primary"), edge.key())
+}
+
+/// 挑配置目录（ADR-005 §5）：**exe 旁边有存档就是便携态**，否则跟用户数据走。
+///
+/// 1. `exe_dir/settings.json` 存在 → 用它，读写都落这里；
+/// 2. 否则 `app_dir/settings.json` 存在 → 用它（装好的应用、以前的存档）；
+/// 3. 都没有 → 在 exe 旁边建（"拷走一个文件夹就是带走全部"）；
+///    exe 在哪写不进去（Program Files 这类只有管理员能写的目录）才退回 `app_dir`。
+///
+/// 只在启动时判一次：判完的目录进 `SettingsStore`，之后读写不再回头找第二个位置。
+/// 两个存档同时存在时 exe 旁边那份赢——那是有意放下的便携信号，不是残留。
+pub fn resolve_dir(exe_dir: Option<&Path>, app_dir: &Path) -> PathBuf {
+    if let Some(dir) = exe_dir {
+        if dir.join(SETTINGS_FILE).is_file() {
+            return dir.to_path_buf();
+        }
+    }
+
+    if app_dir.join(SETTINGS_FILE).is_file() {
+        return app_dir.to_path_buf();
+    }
+
+    match exe_dir {
+        Some(dir) => match can_write(dir) {
+            Ok(()) => dir.to_path_buf(),
+            Err(error) => {
+                eprintln!(
+                    "[prismbar] 程序目录不可写，配置改存 {}：{error}",
+                    app_dir.display()
+                );
+                app_dir.to_path_buf()
+            }
+        },
+        None => app_dir.to_path_buf(),
+    }
+}
+
+/// 目录能不能落文件。用一次"建了立刻删"的探针，不碰 `settings.json` 本身——
+/// 空文件会被 `load` 当成坏档改名，等于凭空造一个 `settings.corrupt.json`。
+fn can_write(dir: &Path) -> Result<(), String> {
+    let probe = dir.join("settings.tmp.probe");
+    fs::write(&probe, b"").map_err(|e| format!("{}：{e}", dir.display()))?;
+    fs::remove_file(&probe).map_err(|e| format!("探针删除失败 {}：{e}", probe.display()))
 }
 
 /// 最小的键值配置存储。
@@ -63,7 +109,7 @@ pub struct SettingsStore {
 impl SettingsStore {
     /// 坏文件改名备份后从空表开始：宁可丢一个锚点，也不能让应用起不来。
     pub fn load(dir: &Path) -> Self {
-        let path = dir.join("settings.json");
+        let path = dir.join(SETTINGS_FILE);
         let values = match fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<BTreeMap<String, Value>>(&text) {
                 Ok(values) => values,
@@ -369,6 +415,45 @@ mod tests {
         SettingsStore::load(&dir)
     }
 
+    /// 便携优先：exe 旁边那份存档赢过用户数据目录那份（ADR-005 §5）。
+    #[test]
+    fn portable_settings_beside_exe_win() {
+        let root = std::env::temp_dir().join("prismbar-settings-test-portable");
+        let _ = fs::remove_dir_all(&root);
+        let exe_dir = root.join("app");
+        let app_dir = root.join("data");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&app_dir).unwrap();
+
+        // 1. 两边都没有：在 exe 旁边建，且不留下探针
+        assert_eq!(resolve_dir(Some(&exe_dir), &app_dir), exe_dir);
+        assert!(!exe_dir.join("settings.tmp.probe").exists());
+
+        // 2. 只有用户数据目录那份：用它（装好的应用、以前的存档）
+        fs::write(app_dir.join(SETTINGS_FILE), "{}").unwrap();
+        assert_eq!(resolve_dir(Some(&exe_dir), &app_dir), app_dir);
+
+        // 3. 两个都有：exe 旁边那份赢——那是有意放下的便携信号，不是残留
+        fs::write(exe_dir.join(SETTINGS_FILE), "{}").unwrap();
+        assert_eq!(resolve_dir(Some(&exe_dir), &app_dir), exe_dir);
+    }
+
+    /// 写不进去的 exe 目录不能当配置目录，否则每次保存都失败而用户不知道存哪了。
+    #[test]
+    fn unwritable_exe_dir_falls_back_to_app_dir() {
+        let app_dir = std::env::temp_dir().join("prismbar-settings-test-fallback");
+        let _ = fs::remove_dir_all(&app_dir);
+        fs::create_dir_all(&app_dir).unwrap();
+
+        // 不存在的目录 = 写不进去
+        let gone = app_dir.join("no-such-dir");
+        assert_eq!(resolve_dir(Some(&gone), &app_dir), app_dir);
+        assert!(!gone.exists(), "探针不该把目录建出来");
+
+        // 取不到 exe 路径时只剩用户数据目录
+        assert_eq!(resolve_dir(None, &app_dir), app_dir);
+    }
+
     #[test]
     fn ui_scale_snaps_to_step_and_clamps() {
         let mut store = store("scale");
@@ -484,8 +569,7 @@ mod tests {
             items: vec![crate::models::clock::ClockItem {
                 id: "c1".to_string(),
                 title: "发版".to_string(),
-                anchor_at: 1_800_000_000,
-                direction: crate::models::clock::ClockDirection::Until,
+                started_at: 1_800_000_000 - 86_400,
                 duration_seconds: Some(86_400),
             }],
             bar_id: Some("c1".to_string()),

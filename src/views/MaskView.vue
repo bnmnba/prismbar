@@ -105,8 +105,10 @@ onUnmounted(() => {
 
     <main v-if="view !== null" class="stage">
       <p class="count">{{ remaining }}</p>
-      <p class="lead">秒。把目光抬起来，看向 6 米外。</p>
-      <p class="note">这是休息的起点，不是结束——时间到了这块遮屏自己消失。</p>
+      <p class="lead">抬起头，目光注视 6 米以外的远处，保持至少20秒（是健康用眼 20-20-20 的建议值）。</p>
+      <p class="note">
+        自行消失的全屏遮屏是护眼的提醒。遮罩消失，休息继续，请休息至下一个番茄钟开始。遮屏多久是「护眼提醒」里设的秒数。
+      </p>
 
       <button
         class="dismiss"

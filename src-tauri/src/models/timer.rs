@@ -90,13 +90,18 @@ impl Default for TimerState {
 impl TimerState {
     /// 存档是否自洽到可以恢复。不自洽就回 `idle`——宁可少一次恢复，不可伪造一条记录（ADR-004 §9）。
     ///
-    /// 删掉 `remaining_seconds` 之后，`paused` 态的剩余完全由两个时刻决定；
+    /// 三个时刻缺一不可：`deadline_at` 决定剩余，`started_at` 决定**总长**
+    /// （`deadline_at - started_at`，ADR-004 §3），`paused_at` 决定冻结在哪一刻。
     /// 缺任何一个都无法还原，此时若"猜一个 0"会立刻被判到点，凭空多出一条完成记录。
     pub fn is_coherent(&self) -> bool {
         match self.status {
             Status::Idle => true,
-            Status::Running => self.deadline_at.is_some(),
-            Status::Paused => self.deadline_at.is_some() && self.paused_at.is_some(),
+            Status::Running => self.deadline_at.is_some() && self.started_at.is_some(),
+            Status::Paused => {
+                self.deadline_at.is_some()
+                    && self.started_at.is_some()
+                    && self.paused_at.is_some()
+            }
         }
     }
 }
@@ -114,7 +119,8 @@ pub struct TimerView {
     pub deadline_at: Option<i64>,
     pub paused_at: Option<i64>,
     pub completed_focus_rounds: u32,
-    /// 本阶段的总时长（秒），来自配置。
+    /// 本阶段的总长（秒）：`idle` 取配置，运行与暂停取**承诺长度**
+    /// （`deadlineAt - startedAt`，ADR-004 §3）。
     pub total_seconds: u32,
     /// 已过（秒），= `total - remaining`。
     pub elapsed_seconds: u32,
@@ -462,9 +468,17 @@ mod tests {
             ..TimerState::default()
         }
         .is_coherent());
+        // 缺 `started_at` 就算得出剩余也算不出总长（分母），同样不算可恢复
+        assert!(!TimerState {
+            status: Status::Running,
+            deadline_at: Some(2_500),
+            ..TimerState::default()
+        }
+        .is_coherent());
         assert!(TimerState {
             status: Status::Running,
             deadline_at: Some(2_500),
+            started_at: Some(1_000),
             ..TimerState::default()
         }
         .is_coherent());
@@ -472,7 +486,16 @@ mod tests {
         assert!(!TimerState {
             status: Status::Paused,
             deadline_at: Some(2_500),
+            started_at: Some(1_000),
             paused_at: None,
+            ..TimerState::default()
+        }
+        .is_coherent());
+        assert!(TimerState {
+            status: Status::Paused,
+            deadline_at: Some(2_500),
+            started_at: Some(1_000),
+            paused_at: Some(1_600),
             ..TimerState::default()
         }
         .is_coherent());

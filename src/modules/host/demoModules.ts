@@ -72,7 +72,7 @@ export interface ModuleEntry {
    * 柱的声明：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底；
    * `source` 说明运行时数据从哪来——宿主只认这个类型，不认模块 id（铁律 17）。
    *
-   * `source: 'clock'` 的柱**可能不存在**：计时要有一条倒计时被选为「上柱」才有比例可画，
+   * `source: 'clock'` 的柱**可能不存在**：计时要有一条条目被选为「上柱」才有比例可画，
    * 没有那条柱时 `buildColumns` 直接不产出它（ADR-013 §3）。
    */
   bar: { renders: boolean; width: number; pin: 'last' | null; source: 'timer' | 'clock' | 'static' }
@@ -84,7 +84,7 @@ export interface ModuleEntry {
    *
    * `kind` 说明要哪一种页面；宿主只认它，不认模块 id（铁律 17）。
    */
-  runPage: { kind: 'timer' | 'todo' | 'clock' } | null
+  runPage: { kind: 'timer' | 'todo' | 'clock' | 'calc' } | null
   /** 设置页；`null` = 模块没有设置页，「我的」里那一行就没有 `›` */
   settingsPage: ModuleSettingsPage | null
 }
@@ -93,7 +93,7 @@ export interface ModuleEntry {
  * 内置模块注册表（ADR-002）。加功能 = 在这里加一条。
  *
  * 顺序即柱的排列顺序（由屏幕内侧向屏幕边缘）与切换条顺序。**不是每个模块都有柱**：
- * 待办没有柱——它没有"比例"，而柱体只表达比例（ADR-013 §2）。
+ * 待办与计算器都没有柱——它们没有"比例"，而柱体只表达比例（ADR-013 §2、ADR-014 §2）。
  * 护眼是番茄钟的附带功能与设置，不是第二个模块——它在番茄钟的设置页里，没有自己的柱。
  */
 export const MODULES: ModuleEntry[] = [
@@ -134,9 +134,11 @@ export const MODULES: ModuleEntry[] = [
         {
           kind: 'inline',
           label: '护眼提醒',
-          template: '每 {0} 个番茄结束、进休息时遮屏 {1} 秒',
+          // 句子说的是**意义**（抬头看远处），秒数是**可配的倒计时**：20 秒只是 20-20-20
+          // 的建议值，写死它等于替用户定了他要休息多久。
+          template: '每 {0} 个番茄结束、进休息时遮屏，抬头看远处 {1} 秒',
           fields: ['eyeReminderEveryRounds', 'eyeMaskSeconds'],
-          note: '专注走完、进入休息那一刻触发；跳过与提前结束都不算。第一个数填 0 就不遮屏。',
+          note: '「看远处 20 秒」是 20-20-20 的用眼建议；第二个数是遮屏的实际时长，3–120 秒都能改。第一个数填 0 就不遮屏。专注走完、进入休息那一刻触发，跳过与提前结束都不算。',
         },
         {
           kind: 'toggle',
@@ -170,7 +172,7 @@ export const MODULES: ModuleEntry[] = [
   {
     id: 'clock',
     name: '计时',
-    summary: '一件事一个目标时刻；倒计时能把进度放上柱体',
+    summary: '一件事一个周期；周期留空就是没有终点，不能上柱',
     bar: { renders: true, width: 3, pin: null, source: 'clock' },
     tab: true,
     // 静态部分只有形状与色源；填充比例与 revision 由 `bar.source: 'clock'` 在运行时给
@@ -187,6 +189,18 @@ export const MODULES: ModuleEntry[] = [
     settingsPage: null,
   },
   {
+    id: 'calc',
+    name: '计算器',
+    summary: '任意精度的加减乘除与嵌套括号；除不尽的会标明是四舍五入',
+    // 不占柱：柱体只表达一个比例，计算器没有"进度"可画（ADR-014 §2）
+    bar: { renders: false, width: 3, pin: null, source: 'static' },
+    tab: true,
+    spec: idleSpec('calc'),
+    runPage: { kind: 'calc' },
+    // 没有可配的参数：保留位数是固定的（ADR-014 §3），也没有要存的草稿
+    settingsPage: null,
+  },
+  {
     id: PREFS_MODULE_ID,
     name: '应用设置',
     summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
@@ -194,7 +208,7 @@ export const MODULES: ModuleEntry[] = [
     bar: { renders: true, width: 2, pin: 'last', source: 'static' },
     tab: false,
     spec: idleSpec(PREFS_MODULE_ID),
-    // 没有运行页：点它那条柱落到这一页（ADR-002 §2.3 规则 3）
+    // 没有运行页：点那条柱只是打开面板（停在上次的页面），本页从「我的」进（ADR-002 §2.3）
     runPage: null,
     settingsPage: {
       items: [
@@ -218,7 +232,7 @@ export const MODULES: ModuleEntry[] = [
           label: '兜底柱宽度',
           min: GUARD_WIDTH_MIN,
           max: GUARD_WIDTH_MAX,
-          note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。设为 0 则这条柱不显示，本页改从「我的 → 应用设置」进入。',
+          note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。设为 0 则这条柱不显示，本页仍从「我的 → 应用设置」进。',
         },
         {
           kind: 'autostart',
@@ -249,6 +263,8 @@ export const TAB_MODULES: ModuleEntry[] = MODULES.filter((module) => module.tab)
  */
 export interface ClockBar {
   fill: number
+  /** 已过目标时刻：柱体满格并转红（ADR-013 §3.5） */
+  overdue: boolean
   /** 单调递增，用来让 spec 变化可被识别；取当前秒 */
   revision: number
 }
@@ -311,8 +327,9 @@ function runtimeSpec(
 
     return {
       ...module.spec,
-      fill: { value: clock.fill, color: 'deadline' },
-      // 计时没有阶段：`phase` 保留字段形状，颜色由 `fill.color: 'deadline'` 决定
+      // 超限换红；没超限仍是计时柱自己的蓝（ADR-013 §3.5）
+      fill: { value: clock.fill, color: clock.overdue ? 'overdue' : 'deadline' },
+      // 计时没有阶段：`phase` 保留字段形状，颜色由 `fill.color` 决定
       phase: 'focus',
       paused: false,
       revision: clock.revision,

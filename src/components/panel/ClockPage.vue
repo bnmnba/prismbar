@@ -1,21 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
+  CLOCK_PERIOD_MAX,
+  CLOCK_PERIOD_MIN,
+  CLOCK_UNITS,
   getClockBoard,
   readClock,
   saveClockBoard,
+  splitPeriod,
+  targetOf,
+  targetOfItem,
 } from '../../services/clockService'
-import type { ClockBoard, ClockDirection, ClockItem } from '../../services/clockService'
+import type { ClockBoard, ClockItem, ClockUnit } from '../../services/clockService'
 import { newId } from '../../services/id'
-import { formatMoment, formatSpan } from '../../services/format'
+import { formatMomentShort, formatSpan } from '../../services/format'
 import '../../styles/panel-page.css'
 
 /**
  * 计时页（ADR-013）。
  *
- * 一件事一个锚点时刻：**倒计时**读"还有多久"（柱体画已过占比），**正计时**读"距锚点
- * 过了多久"（没有总长，所以不能上柱）。读数与比例都是按 `Date.now()` 现算的派生量，
- * 落盘的只有锚点与这一轮的时长。
+ * 一条计时 = **内容 + 起点 + 周期**，而起点是从「此刻」记下来的、目标是「起点 + 周期」算出来的。
+ * 没有"正计时 / 倒计时"两种条目：目标在未来读"还有多久"，目标过去了读"已过多久"，
+ * 柱体画的永远是「已过 ÷ 周期」。周期**可以留空**——那就是无限倒计时，没有终点，
+ * 只读"已过多久"，画不出比例也就不能上柱。
  */
 const board = ref<ClockBoard>({ items: [], barId: null })
 const now = ref(Date.now())
@@ -23,38 +30,59 @@ const busy = ref(false)
 const failed = ref<string | null>(null)
 
 const draftTitle = ref('')
-const draftDate = ref('')
-const draftTime = ref('')
-const draftDirection = ref<ClockDirection>('until')
+const draftCount = ref('1')
+const draftUnit = ref<ClockUnit>('day')
 
 const editingId = ref<string | null>(null)
-const editDate = ref('')
-const editTime = ref('')
+const editTitle = ref('')
+const editCount = ref('')
+const editUnit = ref<ClockUnit>('day')
 
 let ticker: number | null = null
 
-const hasCountUp = computed(() => board.value.items.some((item) => item.direction === 'since'))
+/**
+ * 目标的基准时刻：向下取整到分钟。
+ *
+ * 用"此刻"就会每秒往前走一步，预览上的目标时刻一直在跳；取整到分钟之后它一分钟跳一次，
+ * 而且读数正好是整周期（"还有 25 分"，不是"还有 24 分 59 秒"）。
+ */
+const nowMinute = computed(() => Math.floor(now.value / 60_000) * 60_000)
 
-function pad(value: number): string {
-  return String(value).padStart(2, '0')
+/**
+ * 正数输入 → 数字；空、0、非数字回 null。
+ *
+ * **小数是合法的**：3.5 时、1.5 天、0.5 年都是人会说的一句话。周期落盘时是一个整数秒数，
+ * 小数只是输入时的写法，没必要逼用户先自己换算成 210 分。
+ */
+function parseCount(raw: string): number | null {
+  const text = raw.trim()
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) return null
+  const value = Number(text)
+  return Number.isFinite(value) && value > 0 ? value : null
 }
 
-function toDateInput(ms: number): string {
-  const at = new Date(ms)
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+/** 折算出来的秒数是否落在 1 秒…十年 之内；`null` 表示周期空着（合法）。 */
+function periodProblem(seconds: number | null): string | null {
+  if (seconds === null) return null
+  if (!Number.isFinite(seconds) || seconds > CLOCK_PERIOD_MAX) return '周期最长十年'
+  // 0.4 秒四舍五入成 0 秒：这不是"很短的一轮"，是没有周期
+  if (seconds < CLOCK_PERIOD_MIN) return '周期至少 1 秒'
+  return null
 }
 
-function toTimeInput(ms: number): string {
-  const at = new Date(ms)
-  return `${pad(at.getHours())}:${pad(at.getMinutes())}`
-}
+/** 留空 = 没有周期（无限倒计时）。要分清"留空"与"填错"：前者合法，后者得报错。 */
+const draftBlank = computed(() => draftCount.value.trim() === '')
+const draftPeriod = computed(() => parseCount(draftCount.value))
 
-/** `2026-11-23` + `21:30` → 本地时区的毫秒时刻。缺一个就返回 null，不猜。 */
-function parseMoment(date: string, time: string): number | null {
-  if (date === '' || time === '') return null
-  const at = new Date(`${date}T${time}`)
-  return Number.isNaN(at.getTime()) ? null : at.getTime()
-}
+/** 添加表单此刻会落盘的那一轮（小数周期在这里折成秒数）。 */
+const draftRound = computed(() => roundOf(draftPeriod.value, draftUnit.value))
+const draftProblem = computed(() => periodProblem(draftRound.value.durationSeconds))
+
+/** 添加表单下的那行小字：起点 + 周期 = 目标；没有周期就说清"没有终点"。 */
+const draftTargetMs = computed(() => {
+  const { startedAt, durationSeconds } = draftRound.value
+  return durationSeconds === null ? null : (startedAt + durationSeconds) * 1_000
+})
 
 async function commit(next: ClockBoard) {
   if (busy.value) return
@@ -80,83 +108,55 @@ function replace(item: ClockItem, patch: Partial<ClockItem>): ClockBoard {
   }
 }
 
+/**
+ * 从"此刻"起一轮：起点 + 周期。
+ *
+ * `count = null` 是**没有终点**，不是"还没填"：起点仍然要记下来，读数才有得算。
+ */
+function roundOf(
+  count: number | null,
+  unit: ClockUnit,
+): { startedAt: number; durationSeconds: number | null } {
+  const startedAt = Math.floor(nowMinute.value / 1000)
+  if (count === null) return { startedAt, durationSeconds: null }
+
+  const targetMs = targetOf(nowMinute.value, count, unit)
+  return { startedAt, durationSeconds: Math.round((targetMs - nowMinute.value) / 1000) }
+}
+
 async function addItem() {
   const title = draftTitle.value.trim()
   if (title === '' || busy.value) return
 
-  const anchorMs = parseMoment(draftDate.value, draftTime.value)
-  if (anchorMs === null) {
-    failed.value = '日期与时刻都要填'
+  // 留空是合法的"没有终点"；填了却读不懂才是错误
+  if (!draftBlank.value && draftPeriod.value === null) {
+    failed.value = '周期要填一个正数（可带小数，如 1.5），或留空表示没有终点'
     return
   }
 
-  let durationSeconds: number | null = null
-  if (draftDirection.value === 'until') {
-    const span = anchorMs - Date.now()
-    // 目标在过去就没有"还有多久"：那条柱会立刻满格，读数也没有意义
-    if (span < 60_000) {
-      failed.value = '倒计时的目标时刻至少要在 1 分钟后'
-      return
-    }
-    durationSeconds = Math.round(span / 1000)
+  const round = roundOf(draftPeriod.value, draftUnit.value)
+  const problem = periodProblem(round.durationSeconds)
+  if (problem !== null) {
+    failed.value = problem
+    return
   }
 
   await commit({
     ...board.value,
-    items: [
-      ...board.value.items,
-      {
-        id: newId(),
-        title,
-        anchorAt: Math.floor(anchorMs / 1000),
-        direction: draftDirection.value,
-        durationSeconds,
-      },
-    ],
+    items: [...board.value.items, { id: newId(), title, ...round }],
   })
 
-  if (failed.value === null) {
-    draftTitle.value = ''
-    resetDraftMoment()
-  }
+  if (failed.value === null) draftTitle.value = ''
 }
 
-/** ⟲ 重置：正计时把锚点挪到此刻（刚做过，重新从 0 算）；倒计时重开一轮完整长度。 */
-async function reset(item: ClockItem) {
-  const nowSeconds = Math.floor(Date.now() / 1000)
-  const anchorAt =
-    item.direction === 'until' ? nowSeconds + (item.durationSeconds ?? 0) : nowSeconds
-
-  await commit(replace(item, { anchorAt }))
-}
-
-/**
- * ⇅ 反向：方向换了，锚点的含义也跟着换（正计时的锚点是起点，倒计时是终点），
- * 所以顺带从此刻重新开一轮——只翻方向会立刻读出一个"已过 0 分"或"已过很久"的假读数。
- */
-async function flip(item: ClockItem) {
-  const nowMs = Date.now()
-  const nowSeconds = Math.floor(nowMs / 1000)
-
-  if (item.direction === 'until') {
-    await commit(replace(item, { direction: 'since', anchorAt: nowSeconds, durationSeconds: null }))
-    return
-  }
-
-  // 正 → 倒：拿"锚点到此刻"的长度当这一轮时长，用户看到的是同一件事的"还有多久"
-  const span = Math.max(60, Math.round(Math.abs(nowMs - item.anchorAt * 1000) / 60_000) * 60)
-  await commit(
-    replace(item, {
-      direction: 'until',
-      anchorAt: nowSeconds + span,
-      durationSeconds: span,
-    }),
-  )
+/** ⟲ 重开一轮：起点挪到此刻，周期不变（没有周期的那条就是"从此刻开始算"）。 */
+async function restart(item: ClockItem) {
+  await commit(replace(item, { startedAt: Math.floor(nowMinute.value / 1000) }))
 }
 
 /** 「上柱」是单选：同一时刻柱体上只有一条计时。再按一次取消。 */
 async function toggleBar(item: ClockItem) {
-  if (item.direction !== 'until' || busy.value) return
+  if (busy.value) return
   await commit({ ...board.value, barId: board.value.barId === item.id ? null : item.id })
 }
 
@@ -173,35 +173,57 @@ function startEdit(item: ClockItem) {
     editingId.value = null
     return
   }
-  const ms = item.anchorAt * 1000
-  editDate.value = toDateInput(ms)
-  editTime.value = toTimeInput(ms)
+  const shown = item.durationSeconds === null ? null : splitPeriod(item.durationSeconds)
   editingId.value = item.id
+  editTitle.value = item.title
+  editCount.value = shown === null ? '' : String(shown.value)
+  editUnit.value = shown === null ? 'day' : shown.unit
 }
 
 async function commitEdit(item: ClockItem) {
-  const ms = parseMoment(editDate.value, editTime.value)
-  if (ms === null) {
-    failed.value = '日期与时刻都要填'
+  const title = editTitle.value.trim()
+  if (title === '') {
+    failed.value = '内容不能为空'
     return
   }
+
+  const blank = editCount.value.trim() === ''
+  const count = parseCount(editCount.value)
+  if (!blank && count === null) {
+    failed.value = '周期要填一个正数（可带小数，如 1.5），或留空表示没有终点'
+    return
+  }
+
+  const next = roundOf(blank ? null : count, editUnit.value)
+  const problem = periodProblem(next.durationSeconds)
+  if (problem !== null) {
+    failed.value = problem
+    return
+  }
+
+  const patch: Partial<ClockItem> = { title }
+  if (next.durationSeconds !== item.durationSeconds) {
+    // 周期变了就从现在重开一轮：起点还按旧周期摆着，柱体的分母与这一轮就对不上了。
+    // 只改名字时周期不变，起点也不动（否则改个错字会把整轮重来）。
+    patch.durationSeconds = next.durationSeconds
+    patch.startedAt = next.startedAt
+  }
+
   editingId.value = null
-  await commit(replace(item, { anchorAt: Math.floor(ms / 1000) }))
+  await commit(replace(item, patch))
 }
 
 function reading(item: ClockItem) {
   return readClock(item, now.value)
 }
 
-function resetDraftMoment() {
-  const ms = Date.now()
-  draftDate.value = toDateInput(ms)
-  draftTime.value = toTimeInput(ms)
+/** 卡片上的目标时刻；没有周期的那条没有目标，模板里只在有周期时读它。 */
+function targetLabel(item: ClockItem): string {
+  const targetMs = targetOfItem(item)
+  return targetMs === null ? '' : formatMomentShort(targetMs / 1000)
 }
 
 onMounted(async () => {
-  resetDraftMoment()
-
   try {
     board.value = await getClockBoard()
   } catch (error) {
@@ -234,85 +256,134 @@ onUnmounted(() => {
     </div>
 
     <div class="add">
-      <input v-model="draftDate" class="pg-field" type="date" :disabled="busy" />
-      <input v-model="draftTime" class="pg-field is-time" type="time" step="60" :disabled="busy" />
-    </div>
-
-    <div class="add">
+      <input
+        v-model="draftCount"
+        class="pg-field is-count"
+        type="text"
+        inputmode="decimal"
+        placeholder="留空"
+        :disabled="busy"
+        @keydown.enter.prevent="addItem"
+      />
+      <select v-model="draftUnit" class="pg-field is-unit" :disabled="busy">
+        <option v-for="unit in CLOCK_UNITS" :key="unit.key" :value="unit.key">
+          {{ unit.label }}
+        </option>
+      </select>
       <button
-        class="pg-btn is-ghost"
+        class="pg-btn"
         type="button"
-        :class="{ 'is-on': draftDirection === 'until' }"
-        @click="draftDirection = 'until'"
+        :disabled="busy || draftTitle.trim() === ''"
+        @click="addItem"
       >
-        倒计时
-      </button>
-      <button
-        class="pg-btn is-ghost"
-        type="button"
-        :class="{ 'is-on': draftDirection === 'since' }"
-        @click="draftDirection = 'since'"
-      >
-        正计时
-      </button>
-      <span class="grow" />
-      <button class="pg-btn" type="button" :disabled="busy || draftTitle.trim() === ''" @click="addItem">
         添加
       </button>
     </div>
-    <p class="pg-note">倒计时读「还有多久」，正计时读「距锚点过了多久」。</p>
+
+    <p class="pg-note">
+      <template v-if="draftProblem !== null">{{ draftProblem }}</template>
+      <template v-else-if="draftTargetMs !== null">
+        目标 · {{ formatMomentShort(draftTargetMs / 1000) }}（从现在算起）
+      </template>
+      <template v-else-if="draftBlank">没有周期：只读已过多久，不能上柱</template>
+      <template v-else>周期要填一个正数，可以带小数（如 1.5）</template>
+    </p>
 
     <p v-if="failed !== null" class="pg-note is-error">{{ failed }}</p>
 
     <ul class="list">
-      <li v-for="item in board.items" :key="item.id" class="card" :class="{ 'is-near': reading(item).near }">
+      <li
+        v-for="item in board.items"
+        :key="item.id"
+        class="card"
+        :class="{ 'is-near': reading(item).near }"
+      >
         <div class="head">
           <span class="title">{{ item.title }}</span>
-          <span class="badge">{{ item.direction === 'until' ? '倒计时' : '正计时' }}</span>
+          <span class="num" :class="{ 'is-over': reading(item).overdue }">
+            {{ reading(item).text }}
+          </span>
         </div>
 
-        <div class="num">{{ reading(item).text }}</div>
-
         <p class="meta">
-          {{ item.direction === 'until' ? '目标' : '锚点' }} {{ formatMoment(item.anchorAt) }}
           <template v-if="item.durationSeconds !== null">
-            · 时长 {{ formatSpan(item.durationSeconds * 1000) }}
+            目标 {{ targetLabel(item) }} · 周期 {{ formatSpan(item.durationSeconds * 1000) }}
+          </template>
+          <template v-else>
+            起点 {{ formatMomentShort(item.startedAt) }} · 没有终点
           </template>
         </p>
 
         <div class="ops">
-          <button class="pg-icon" type="button" title="重置：从现在重新开始一轮" @click="reset(item)">
+          <button
+            class="pg-icon"
+            type="button"
+            title="重开一轮：目标挪到「现在 + 周期」"
+            @click="restart(item)"
+          >
             ⟲
           </button>
-          <button class="pg-icon" type="button" title="反向，并从此刻重新开始" @click="flip(item)">
-            ⇅
+          <button class="pg-icon" type="button" title="改内容与周期" @click="startEdit(item)">
+            ✎
           </button>
-          <button class="pg-icon" type="button" title="改锚点时刻" @click="startEdit(item)">✎</button>
           <span class="grow" />
           <button
             class="pg-btn is-ghost"
             type="button"
             :class="{ 'is-on': board.barId === item.id }"
-            :disabled="item.direction === 'since' || busy"
-            :title="item.direction === 'since' ? '正计时没有总长，柱体画不出比例' : '把这条的进度放到柱体上'"
+            :disabled="busy || item.durationSeconds === null"
+            :title="
+              item.durationSeconds === null
+                ? '没有周期就没有终点，柱体画不出比例'
+                : '把这条的进度放到柱体上'
+            "
             @click="toggleBar(item)"
           >
             上柱
           </button>
-          <button class="pg-icon is-danger" type="button" title="删除" @click="remove(item)">✕</button>
+          <button class="pg-icon is-danger" type="button" title="删除" @click="remove(item)">
+            ✕
+          </button>
         </div>
 
-        <div v-if="editingId === item.id" class="add is-edit">
-          <input v-model="editDate" class="pg-field" type="date" :disabled="busy" />
-          <input v-model="editTime" class="pg-field is-time" type="time" step="60" :disabled="busy" />
-          <button class="pg-btn" type="button" :disabled="busy" @click="commitEdit(item)">保存</button>
+        <div v-if="editingId === item.id" class="edit">
+          <div class="add">
+            <input
+              v-model="editTitle"
+              class="pg-field"
+              type="text"
+              :disabled="busy"
+              @keydown.enter.prevent="commitEdit(item)"
+            />
+          </div>
+          <div class="add">
+            <input
+              v-model="editCount"
+              class="pg-field is-count"
+              type="text"
+              inputmode="decimal"
+              :disabled="busy"
+              @keydown.enter.prevent="commitEdit(item)"
+            />
+            <select v-model="editUnit" class="pg-field is-unit" :disabled="busy">
+              <option v-for="unit in CLOCK_UNITS" :key="unit.key" :value="unit.key">
+                {{ unit.label }}
+              </option>
+            </select>
+          </div>
+          <div class="add">
+            <span class="hint">改周期会从现在重开一轮；周期留空就是没有终点。</span>
+            <button class="pg-btn" type="button" :disabled="busy" @click="commitEdit(item)">
+              保存
+            </button>
+          </div>
         </div>
       </li>
     </ul>
     <p v-if="board.items.length === 0" class="pg-empty">还没有计时条目，在上面加一条。</p>
 
-    <p v-if="hasCountUp" class="pg-note">
-      正计时没有总长，画不出比例；柱体上同时只有一条。
+    <p v-if="board.items.length > 0" class="pg-note">
+      柱体画「已过 ÷ 周期」；过了目标时刻满格转红，柱体上同时只有一条。周期留空的那条没有终点，不能上柱。
     </p>
   </div>
 </template>
@@ -325,9 +396,16 @@ onUnmounted(() => {
   margin-bottom: calc(6 * var(--vpx));
 }
 
-.is-edit {
-  margin-top: calc(6 * var(--vpx));
-  margin-bottom: 0;
+/* 数值靠右、单位跟手：读起来是"25 分"，不是"25 ｜ 分"两截 */
+.is-count {
+  flex: 0 0 calc(48 * var(--vpx));
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.is-unit {
+  flex: 0 0 calc(58 * var(--vpx));
+  padding-right: 0;
 }
 
 .grow {
@@ -350,7 +428,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--panel-line);
 }
 
-/* 倒计时进入三天内：只换标题与描边，不改读数色（读数要一直读得清） */
+/* 快到了：只换标题与描边，不改读数色（读数要一直读得清） */
 .card.is-near {
   border-color: var(--phase-focus);
 }
@@ -362,31 +440,32 @@ onUnmounted(() => {
 .head {
   display: flex;
   align-items: baseline;
-  gap: calc(6 * var(--vpx));
+  gap: calc(8 * var(--vpx));
 }
 
 .title {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+  font-size: var(--font-title);
 }
 
-.badge {
-  flex: 0 0 auto;
-  color: var(--panel-fg-dim);
-  font-size: calc(10 * var(--vpx));
-}
-
+/* 一页里最大的字：读数是这条计时唯一的"答案" */
 .num {
-  margin-top: calc(4 * var(--vpx));
-  font-size: calc(16 * var(--vpx));
+  flex: 0 0 auto;
+  font-size: var(--font-num);
   font-variant-numeric: tabular-nums;
+}
+
+/* 已过目标时刻：与柱体的红同源，读的时候不必再心算 */
+.num.is-over {
+  color: var(--tone-overdue);
 }
 
 .meta {
   margin: calc(2 * var(--vpx)) 0 0;
   color: var(--panel-fg-dim);
-  font-size: calc(10 * var(--vpx));
+  font-size: var(--font-meta);
   font-variant-numeric: tabular-nums;
 }
 
@@ -395,5 +474,22 @@ onUnmounted(() => {
   align-items: center;
   gap: calc(4 * var(--vpx));
   margin-top: calc(6 * var(--vpx));
+}
+
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6 * var(--vpx));
+  margin-top: calc(6 * var(--vpx));
+}
+
+.edit .add:last-child {
+  margin-bottom: 0;
+}
+
+.hint {
+  flex: 1 1 auto;
+  color: var(--panel-fg-dim);
+  font-size: var(--font-meta);
 }
 </style>

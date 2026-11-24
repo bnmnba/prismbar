@@ -14,7 +14,7 @@ export type TimerStatus = 'idle' | 'running' | 'paused'
 export interface TimerView {
   status: TimerStatus
   phase: TimerPhase
-  /** UTC 秒；本阶段开始的时刻，`idle` 时为 null */
+  /** UTC 秒；已过 0 秒对应的墙上时刻（暂停后随冻结时长平移），`idle` 时为 null */
   startedAt: number | null
   /** UTC 秒；本阶段到期的时刻，是唯一的时间承诺 */
   deadlineAt: number | null

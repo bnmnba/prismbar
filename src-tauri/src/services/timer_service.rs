@@ -23,8 +23,9 @@ pub struct TimerService {
 impl TimerService {
     /// 从磁盘恢复。存档里只有时刻，所以**没有派生值需要重算**——这正是那条约束的收益。
     ///
-    /// 唯一要做的是校验自洽性：`running` 缺 `deadline_at`、`paused` 缺 `paused_at` 的存档
-    /// 无法还原，回 `idle` 而不是猜一个剩余秒数（猜 0 会立刻被判到点，伪造一条完成记录）。
+    /// 唯一要做的是校验自洽性：`running` 缺 `deadline_at` 或 `started_at`、`paused` 再缺
+    /// `paused_at` 的存档无法还原（剩余算不出、总长也定不下来），回 `idle` 而不是猜一个
+    /// 剩余秒数（猜 0 会立刻被判到点，伪造一条完成记录）。
     pub fn restore(state: TimerState, today: TodayRounds, clock: Clock) -> Self {
         let state = if state.is_coherent() {
             state
@@ -55,7 +56,7 @@ impl TimerService {
     /// 剩余秒数不是存下来的，而是三个时刻与 `now` 的关系：
     /// `idle` 是整段未动，`running` 算到此刻，`paused` 算到冻结那一刻。
     pub fn view(&self, config: &TimerConfig) -> TimerView {
-        let total = duration_of(config, self.state.phase);
+        let total = self.total_of(config);
         let remaining = match self.state.status {
             // 没开始：整段都还在
             Status::Idle => total,
@@ -117,6 +118,10 @@ impl TimerService {
     }
 
     /// 继续：把冻结的这段时长补回 `deadline_at`，于是承诺仍然是原来那一段长度。
+    ///
+    /// `started_at` 同量平移：承诺长度 = `deadline_at - started_at`，这个差必须在整个
+    /// 阶段里恒等于开始那一刻定下的长度。只挪 `deadline_at` 的话，暂停过一次之后
+    /// "总长"就凭空多出停过的时长，柱体的分母被撑大、进度被压慢。
     pub fn resume(&mut self) {
         if self.state.status != Status::Paused {
             return;
@@ -127,6 +132,10 @@ impl TimerService {
         };
         let frozen = self.clock.now().saturating_sub(paused_at);
         self.state.deadline_at = Some(deadline.saturating_add(frozen));
+        self.state.started_at = self
+            .state
+            .started_at
+            .map(|started| started.saturating_add(frozen));
         self.state.paused_at = None;
         self.state.status = Status::Running;
     }
@@ -161,6 +170,29 @@ impl TimerService {
         }
         self.finish_phase(config, true);
         true
+    }
+
+    /// 本阶段的总长（分母），也就是"这一段承诺多长"。
+    ///
+    /// `idle` 取配置——下一段还没开始，配置就是它的长度；`running` / `paused` 取
+    /// **承诺长度** = `deadline_at - started_at`，`resume` 会把冻结时长同时补到两端，
+    /// 所以这个差恒等于开始那一刻定下的长度。
+    ///
+    /// 运行/暂停中**不读配置**（ADR-004 §4「改配置只影响下一次开始或下一阶段」）：
+    /// 读到中途改小的值，`remaining` 会被 `total` 夹住，于是
+    /// `elapsed = total - remaining` 卡在 0，用户看到的是"已过停止不动"。
+    fn total_of(&self, config: &TimerConfig) -> u32 {
+        if self.state.status == Status::Idle {
+            return duration_of(config, self.state.phase);
+        }
+
+        match (self.state.deadline_at, self.state.started_at) {
+            (Some(deadline), Some(started)) => deadline
+                .saturating_sub(started)
+                .clamp(0, u32::MAX as i64) as u32,
+            // 走到这里只可能是内存态被改坏：不自洽的存档在 `restore` 已回 idle
+            _ => duration_of(config, self.state.phase),
+        }
     }
 
     /// 冻结态的剩余秒数 = `deadline_at - paused_at`，两个时刻之差，不读任何存下来的秒数。
@@ -438,5 +470,72 @@ mod tests {
         // 没开始时剩余 = 整段
         assert_eq!(view.remaining_seconds, 1500);
         assert_eq!(view.fill, 0.0);
+    }
+
+    #[test]
+    fn shortening_the_config_mid_phase_does_not_freeze_elapsed() {
+        // 实机撞到过：跑到一半把专注改成 1 分钟，分母跟着变成 60，
+        // `remaining` 被 60 夹住，`elapsed = total - remaining` 卡在 0——"已过停止不动"。
+        let mut service = service_at(1_000);
+        service.start(&config());
+        service.clock.advance(600);
+
+        let shorter = TimerConfig {
+            focus_seconds: 60,
+            ..TimerConfig::default()
+        };
+
+        let view = service.view(&shorter);
+        // 这一段仍是 25 分钟的承诺：改配置只影响下一次开始（ADR-004 §4）
+        assert_eq!(view.total_seconds, 1500);
+        assert_eq!(view.remaining_seconds, 900);
+        assert_eq!(view.elapsed_seconds, 600);
+        assert!((view.fill - 0.4).abs() < 1e-9);
+
+        // 再走一秒，已过还在动
+        service.clock.advance(1);
+        assert_eq!(service.view(&shorter).elapsed_seconds, 601);
+    }
+
+    #[test]
+    fn lengthening_the_config_mid_phase_does_not_inflate_total() {
+        let mut service = service_at(1_000);
+        service.start(&config());
+        service.clock.advance(600);
+
+        let longer = TimerConfig {
+            focus_seconds: 3600,
+            ..TimerConfig::default()
+        };
+
+        let view = service.view(&longer);
+        assert_eq!(view.total_seconds, 1500);
+        assert_eq!(view.elapsed_seconds, 600);
+    }
+
+    #[test]
+    fn resume_keeps_the_committed_length() {
+        // 暂停时只补 `deadline_at` 会让"总长"多出停过的时长；两端一起平移才对
+        let mut service = service_at(1_000);
+        service.start(&config());
+        service.clock.advance(600);
+        service.pause();
+        service.clock.advance(300);
+        service.resume();
+
+        let view = service.view(&config());
+        assert_eq!(view.total_seconds, 1500);
+        assert_eq!(view.elapsed_seconds, 600);
+        // 起点随冻结时长平移：`deadline - started` 仍是那段承诺
+        assert_eq!(view.started_at, Some(1_300));
+        assert_eq!(view.deadline_at, Some(2_800));
+
+        // 再暂停一次、再继续：长度不能一点点攒大
+        service.clock.advance(100);
+        service.pause();
+        service.clock.advance(700);
+        service.resume();
+        assert_eq!(service.view(&config()).total_seconds, 1500);
+        assert_eq!(service.view(&config()).elapsed_seconds, 700);
     }
 }

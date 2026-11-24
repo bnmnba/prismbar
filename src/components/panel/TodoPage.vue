@@ -311,7 +311,7 @@ onUnmounted(() => {
 .stamp {
   flex: 0 0 auto;
   color: var(--panel-fg-dim);
-  font-size: calc(10 * var(--vpx));
+  font-size: var(--font-meta);
   font-variant-numeric: tabular-nums;
 }
 

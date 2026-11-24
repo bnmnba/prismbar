@@ -5,8 +5,9 @@ import type { TimerPhase } from './timer'
  *
  * `deadline` 是第三个来源而不是第四个阶段：同一个色相还要能表达"暂停"，
  * 而"到某时刻还有多久"与专注/休息不是同一件事——它有自己的时间尺度。
+ * `overdue` 只属于计时柱：已过目标时刻，柱体满格并转红（ADR-013 §3.5）。
  */
-export type BarColor = 'phase' | 'idle' | 'deadline'
+export type BarColor = 'phase' | 'idle' | 'deadline' | 'overdue'
 
 export interface BarFill {
   /** 已完成比例 0..1（不是剩余比例，ADR-003 §2.5）。 */

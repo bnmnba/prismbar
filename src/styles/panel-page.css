@@ -32,6 +32,23 @@
   color-scheme: dark;
 }
 
+/*
+ * 下拉框：弹出层由系统绘制，**底色与选项字色都得显式给**。
+ *
+ * 只写 `color-scheme: dark` 时，WebView2 里仍可能弹出白底，而选项文字继承了
+ * 面板的亮色前景——白底亮字，等于一个字都看不见。两处一起给才稳。
+ */
+select.pg-field {
+  color-scheme: dark;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+}
+
+select.pg-field option {
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+}
+
 .pg-field.is-time {
   flex: 0 0 calc(74 * var(--vpx));
 }
@@ -105,10 +122,17 @@
   border-bottom: 0;
 }
 
+/*
+ * 说明性文字：整页最小的一档（--font-meta）。
+ *
+ * 它回答的是"这个按钮为什么这样""这套规矩是什么"，读一遍就够；和正文同字号时，
+ * 一页里到处是同样大小的句子，眼睛就没有落点。行高略放开：小字挤在一起更难读。
+ */
 .pg-note {
   margin: calc(6 * var(--vpx)) 0 0;
   color: var(--panel-fg-dim);
-  font-size: calc(11 * var(--vpx));
+  font-size: var(--font-meta);
+  line-height: 1.55;
 }
 
 .pg-note.is-error {

@@ -5,8 +5,9 @@ mod services;
 use models::layout::BarLayout;
 use services::clock_service::Clock;
 use services::mask_service::MaskService;
-use services::settings_service::SettingsStore;
+use services::settings_service::{resolve_dir, SettingsStore};
 use services::timer_service::TimerService;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -52,8 +53,14 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // 配置目录与用户数据同处（ADR-005 §5）：{appDataDir}/Prismbar/.system
-            let dir = app.path().app_data_dir()?.join("Prismbar").join(".system");
+            // 配置目录（ADR-005 §5）：exe 旁边有存档就用它（便携），否则用
+            // {appDataDir}/Prismbar/.system，两边都没有就在 exe 旁边建。
+            let app_dir = app.path().app_data_dir()?.join("Prismbar").join(".system");
+            let exe_dir = std::env::current_exe()
+                .map_err(|e| std::io::Error::other(format!("取程序路径失败：{e}")))?
+                .parent()
+                .map(Path::to_path_buf);
+            let dir = resolve_dir(exe_dir.as_deref(), &app_dir);
             let store = SettingsStore::load(&dir);
             let anchor = store.anchor().unwrap_or_default();
             let ui_scale = store.ui_scale();

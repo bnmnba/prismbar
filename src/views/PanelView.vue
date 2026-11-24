@@ -9,6 +9,7 @@ import type {
   ModuleSettingsPage,
   SettingItem as ModuleSettingItem,
 } from '../modules/host/demoModules'
+import CalcPage from '../components/panel/CalcPage.vue'
 import ClockPage from '../components/panel/ClockPage.vue'
 import TodoPage from '../components/panel/TodoPage.vue'
 import type { ConfigValues } from '../services/timerService'
@@ -337,16 +338,16 @@ function currentValue(widthKind: 'tick' | 'guard' | null): number {
   return Math.round(widthKind === 'guard' ? metrics.value.guardWidth : metrics.value.tickWidth)
 }
 
+/**
+ * 进某个模块的运行页。切换条与柱体都走这里。
+ *
+ * 没有运行页的模块（应用设置）**不改当前页**：点它那条柱只负责"打开面板"，
+ * 用户回来看到的是上次离开时那一页（ADR-002 §2.3 规则 2/3，2026-11-23 修订）。
+ * 它的设置页从「我的」进——那里本来就是唯一的入口。
+ */
 function openRun(moduleId: string) {
   const module = MODULES.find((entry) => entry.id === moduleId)
-
-  // 没有运行页的模块落到它自己的设置页：应用设置就是这种（ADR-002 §2.3 规则 3），
-  // 点它那条柱本来就想调设置，给一页"暂无该页面"没用。
-  if (module && module.runPage === null && module.settingsPage !== null) {
-    page.value = { kind: 'settings', moduleId }
-    void loadConfig(module.settingsPage)
-    return
-  }
+  if (!module || module.runPage === null) return
 
   page.value = { kind: 'run', moduleId }
 }
@@ -804,9 +805,10 @@ function onKeydown(event: KeyboardEvent) {
             </div>
           </template>
 
-          <!-- 待办与计时各自成页：宿主只认 kind，不认模块 id（ADR-002 §2.2） -->
+          <!-- 待办 / 计时 / 计算器各自成页：宿主只认 kind，不认模块 id（ADR-002 §2.2） -->
           <TodoPage v-else-if="currentModule.runPage.kind === 'todo'" />
           <ClockPage v-else-if="currentModule.runPage.kind === 'clock'" />
+          <CalcPage v-else-if="currentModule.runPage.kind === 'calc'" />
         </template>
         <p v-else class="empty">暂无该页面</p>
       </template>
@@ -833,7 +835,8 @@ function onKeydown(event: KeyboardEvent) {
   background: var(--panel-bg);
   color: var(--panel-fg);
   border: 1px solid var(--panel-line);
-  font-size: calc(12 * var(--vpx));
+  /* 正文档：控件与正文同源，一页只有四档字号（tokens.css 的 --font-*） */
+  font-size: var(--font-body);
   line-height: 1.5;
 }
 
@@ -884,7 +887,7 @@ function onKeydown(event: KeyboardEvent) {
   border-bottom: calc(2 * var(--vpx)) solid transparent;
   background: transparent;
   color: var(--panel-fg-dim);
-  font-size: calc(12 * var(--vpx));
+  font-size: var(--font-body);
   cursor: pointer;
 }
 
@@ -950,7 +953,7 @@ function onKeydown(event: KeyboardEvent) {
 
 .h2 {
   margin: calc(14 * var(--vpx)) 0 calc(6 * var(--vpx));
-  font-size: calc(12 * var(--vpx));
+  font-size: var(--font-title);
   font-weight: 600;
   color: var(--panel-fg);
 }
@@ -962,6 +965,9 @@ function onKeydown(event: KeyboardEvent) {
 .hint {
   margin: 0 0 calc(10 * var(--vpx));
   color: var(--panel-fg-dim);
+  /* 整段说明：最小一档，行高放开（和正文同大时，一页里到处是同样大小的句子） */
+  font-size: var(--font-meta);
+  line-height: 1.55;
 }
 
 /* 运行页的事实列表：一行一项。字段名固定窄列、值左对齐——
@@ -984,7 +990,7 @@ function onKeydown(event: KeyboardEvent) {
 .fact dt {
   flex: 0 0 calc(34 * var(--vpx));
   color: var(--panel-fg-dim);
-  font-size: calc(11 * var(--vpx));
+  font-size: var(--font-meta);
 }
 
 .fact dd {
@@ -1080,6 +1086,8 @@ function onKeydown(event: KeyboardEvent) {
 
 .row-meta {
   color: var(--panel-fg-dim);
+  /* 行尾的注（"内置"）：注解档，跟名字拉开一档 */
+  font-size: var(--font-meta);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1127,7 +1135,8 @@ function onKeydown(event: KeyboardEvent) {
 .setting-note {
   flex: 1 1 100%;
   color: var(--panel-fg-dim);
-  font-size: calc(11 * var(--vpx));
+  font-size: var(--font-meta);
+  line-height: 1.55;
 }
 
 .setting-note.is-warn {
@@ -1176,7 +1185,7 @@ function onKeydown(event: KeyboardEvent) {
 
 .field-unit {
   color: var(--panel-fg-dim);
-  font-size: calc(11 * var(--vpx));
+  font-size: var(--font-meta);
 }
 
 /* 一行里的一句话：block 而不是 flex，文字才能自然折行（flex 会只在占位之间断） */
@@ -1209,7 +1218,7 @@ function onKeydown(event: KeyboardEvent) {
 
 .ruler-text {
   color: var(--panel-fg-dim);
-  font-size: calc(11 * var(--vpx));
+  font-size: var(--font-meta);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1271,6 +1280,8 @@ function onKeydown(event: KeyboardEvent) {
 .note {
   margin: calc(8 * var(--vpx)) 0 0;
   color: var(--panel-fg-dim);
+  font-size: var(--font-meta);
+  line-height: 1.55;
 }
 
 /* 模块没有这一页时留的一句话，不是错误状态 */

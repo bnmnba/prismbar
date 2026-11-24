@@ -5,7 +5,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event'
 import BarRail from '../components/bar/BarRail.vue'
 import { buildColumns, MODULES } from '../modules/host/demoModules'
 import type { ClockBar } from '../modules/host/demoModules'
-import { CLOCK_CHANGED, barFillOf, getClockBoard } from '../services/clockService'
+import { CLOCK_CHANGED, barStateOf, getClockBoard } from '../services/clockService'
 import type { ClockBoard } from '../services/clockService'
 import { togglePanel } from '../services/panelService'
 import { appPing } from '../services/systemService'
@@ -31,7 +31,16 @@ interface PointerPayload {
 
 const DEFAULT_METRICS: UiMetrics = { scale: 1, tickWidth: 2, guardWidth: 2, guardWidthSet: false }
 
+/** 补问间隔：WebView2 有时先于命令层就绪，第一次失败不代表真断了。 */
+const RETRY_MS = 1500
+
+/**
+ * 界面度量。读不到之前只有这份默认值——它够画，但**不够算窗口厚度**：
+ * 厚度是 Rust 用 `uiScale × dpr` 换算的，CSS 这边乘的是 `--vpx`（同样来自 `uiScale`），
+ * 两边必须是同一个 `uiScale`。所以 `metricsRead` 为 false 时 `syncLayout` 不上报。
+ */
 const metrics = ref<UiMetrics>(DEFAULT_METRICS)
+const metricsRead = ref(false)
 const columns = ref<BarColumn[]>(buildColumns(MODULES, DEFAULT_METRICS.guardWidth))
 const offline = ref(false)
 /** 柱体要画的运行时数据：进度、阶段、暂停。Rust 是唯一来源（ADR-004 §7）。 */
@@ -44,12 +53,23 @@ const clockBar = ref<ClockBar | null>(null)
 const edge = ref<BarEdge>('right')
 
 const unlisteners: UnlistenFn[] = []
+/** 待执行的补问。卸载时一并清掉，否则回调会落到已经拆掉的组件上。 */
+const pendingTimers = new Set<number>()
 /** 计时的填充随真实时间推进，1Hz 重算一次；番茄钟的推进由 Rust 的 tick 驱动。 */
 let clockTimer: number | null = null
 
+/** 到点再做一次。 */
+function later(delayMs: number, action: () => void) {
+  const id = window.setTimeout(() => {
+    pendingTimers.delete(id)
+    action()
+  }, delayMs)
+  pendingTimers.add(id)
+}
+
 function clockBarNow(): ClockBar | null {
-  const fill = barFillOf(clockBoard.value, Date.now())
-  return fill === null ? null : { fill, revision: Math.floor(Date.now() / 1000) }
+  const state = barStateOf(clockBoard.value, Date.now())
+  return state === null ? null : { ...state, revision: Math.floor(Date.now() / 1000) }
 }
 
 /**
@@ -62,6 +82,38 @@ function refreshColumns() {
     timerState.value,
     clockBar.value,
   )
+}
+
+/**
+ * 读一次界面度量并落地。返回 `false` = 没读到，由调用方决定补问还是沿用默认值。
+ *
+ * 不在这里上报布局：挂载时计时数据还没读到，早报一次只会让窗口白变一次厚度。
+ */
+async function readMetrics(): Promise<boolean> {
+  try {
+    const next = await getMetrics()
+    metrics.value = next
+    metricsRead.value = true
+    applyScale(next.scale)
+    return true
+  } catch (error) {
+    console.error('[prismbar] 读取界面度量失败', error)
+    return false
+  }
+}
+
+/**
+ * 重读度量并补一次布局：补问、以及换了边之后都要走这条。
+ *
+ * 兜底柱宽度是**按「屏幕 × 边」各存一份**的（ADR-011 §2.3），换边不重读就会拿着上一条边的
+ * 宽度画下去；读不到就照现有柱宽继续画，只在日志里报错。
+ */
+async function reloadMetrics() {
+  if (await readMetrics()) {
+    await syncLayout()
+    return
+  }
+  console.error('[prismbar] 界面度量仍不可用，柱宽沿用当前值')
 }
 
 /**
@@ -85,10 +137,19 @@ function applyClock(board: ClockBoard) {
  * 重建柱布局并上报。顺序 = 模块在面板里的顺序，兜底柱恒在最后。
  * 窗口厚度是 `Σ 柱宽`（无缝隙），由 Rust 派生后重设窗口；返回值是夹过的宽度，
  * 以它为准——柱宽越界时状态跟着宿主走，不留第二份真相。
+ *
+ * **度量没读到就不上报**：默认柱宽是"能画"的值，不是"能算厚度"的值。拿它上报会让
+ * 窗口厚度按 `默认 uiScale` 算、而页面按自己的 `--vpx` 画，两边差出几个像素，
+ * 余量就落在屏幕边缘那一侧（ADR-011 §2.2）。
  */
 async function syncLayout() {
   refreshColumns()
   const next = columns.value
+
+  if (!metricsRead.value) {
+    console.error('[prismbar] 界面度量未知，本轮不上报柱布局')
+    return
+  }
 
   try {
     const applied = await setLayout(next.map((column) => column.width))
@@ -162,7 +223,7 @@ async function toggleTimer(moduleId: string) {
 }
 
 onMounted(async () => {
-  // 几何取不到就沿用默认值；"连没连上后端"只看 ping，别把某条命令失败读成 IPC 断了。
+  // "连没连上后端"只看 ping，别把某条命令失败读成 IPC 断了。
   const ping = (async () => {
     try {
       return (await appPing('bar')).startsWith('pong:')
@@ -172,26 +233,27 @@ onMounted(async () => {
     }
   })()
 
+  // 锚点与度量分两次读：它们管的是两件事，一个失败不该把另一个已经读到的值一起丢掉。
   try {
-    const [nextAnchor, nextMetrics] = await Promise.all([getAnchor(), getMetrics()])
-    edge.value = nextAnchor.edge
-    metrics.value = nextMetrics
-    applyScale(nextMetrics.scale)
+    edge.value = (await getAnchor()).edge
   } catch (error) {
-    console.error('[prismbar] 读取窗口几何失败', error)
+    console.error('[prismbar] 读取窗口锚点失败', error)
   }
+
+  // 读不到就按默认值先画着，1.5 秒后补问一次；补到了就补一次布局（厚度得跟着重算）
+  if (!(await readMetrics())) later(RETRY_MS, () => void reloadMetrics())
 
   offline.value = !(await ping)
   if (offline.value) {
-    // WebView2 有时先于命令层就绪，一次失败不代表真断了：1.5 秒后补问一次就收尾。
+    // 同一条竞态：一次失败不代表真断了，1.5 秒后补问一次就收尾。
     // 不补的话，这个标记会挂到进程结束，柱体一直是灰的。
-    window.setTimeout(() => {
+    later(RETRY_MS, () => {
       appPing('bar')
         .then((pong) => {
           if (pong.startsWith('pong:')) offline.value = false
         })
         .catch(() => undefined)
-    }, 1500)
+    })
   }
 
   try {
@@ -221,10 +283,12 @@ onMounted(async () => {
     await listen<TimerView>(TIMER_PHASE_CHANGED, (event) => applyTimer(event.payload)),
   )
 
-  // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排
+  // 拖动松手后由 Rust 吸附并广播：换边会改变柱条朝向，必须跟着重排；
+  // 兜底柱宽度也是按边存的，所以还要重读度量再报一次布局
   unlisteners.push(
     await listen<WindowAnchor>('bar:anchor-changed', (event) => {
       edge.value = event.payload.edge
+      void reloadMetrics()
     }),
   )
 
@@ -233,6 +297,8 @@ onMounted(async () => {
   unlisteners.push(
     await listen<UiMetrics>('ui:metrics-changed', (event) => {
       metrics.value = event.payload
+      // 事件本身就是一次成功的读：挂载时那次失败不该一直挡着上报
+      metricsRead.value = true
       applyScale(event.payload.scale)
       void syncLayout()
     }),
@@ -262,6 +328,8 @@ onMounted(async () => {
 onUnmounted(() => {
   for (const unlisten of unlisteners) unlisten()
   if (clockTimer !== null) window.clearInterval(clockTimer)
+  for (const id of pendingTimers) window.clearTimeout(id)
+  pendingTimers.clear()
 })
 </script>
 
