@@ -226,7 +226,7 @@ export const MODULES: ModuleEntry[] = [
         {
           kind: 'autostart',
           label: '开机启动',
-          note: '登录 Windows 后自动打开彩虹柱。开发构建下不可用。',
+          note: '开机自动打开彩虹柱。开发构建下不可用。',
         },
         {
           kind: 'shot-hotkey',
