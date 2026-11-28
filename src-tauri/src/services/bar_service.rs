@@ -47,8 +47,9 @@ pub fn refresh(app: &AppHandle) {
 /// **柱窗口线程与面板定位共用这一条**（ADR-018 §3）：柱体自己画在哪儿、面板该贴在它哪一侧，
 /// 只要有一处算得不一样，用户看到的就是"面板浮在空中"或者"面板压在柱上"。
 ///
-/// `k` 是 `dpr × uiScale`，由调用方给：柱窗口线程手上就有，面板定位从 `bar_window::screen`
-/// 拿到 dpr 再乘。
+/// `screen` 在这里是**柱体该贴的那圈矩形**（`BarScreen::area()` 的结果：整块屏或工作区），
+/// 不是一定含任务栏的 `rcMonitor`。`k` 是 `dpr × uiScale`，由调用方给：柱窗口线程手上就有，
+/// 面板定位从 `bar_window::screen` 拿到 dpr 再乘。
 pub fn rect_of(frame: &BarFrame, screen: Rect, k: f64, anchor: &WindowAnchor) -> Rect {
     let thickness = bar::thickness_vpx(&frame.columns);
     anchor.rect_with_lead(screen, k, thickness, frame.lead_vpx)
@@ -62,16 +63,17 @@ pub fn rect(app: &AppHandle) -> Result<Rect, String> {
     let screen = bar_window::screen()?;
     let frame = frame(app)?;
 
-    let anchor = {
+    let (anchor, area) = {
         let settings = app.state::<Mutex<SettingsStore>>();
         let store = settings
             .lock()
             .map_err(|_| "配置状态已损坏".to_string())?;
-        store.anchor().unwrap_or_default()
+        (store.anchor().unwrap_or_default(), store.bar_area())
     };
 
     let k = screen.dpr * frame.ui_scale;
-    Ok(rect_of(&frame, screen.screen, k, &anchor))
+    // 区域在读取这一刻按当前设置挑，不等柱窗口线程：改开关时面板立刻贴到新的边
+    Ok(rect_of(&frame, screen.area(area), k, &anchor))
 }
 
 /// 算一份完整的柱体输入。锁的顺序与其它地方一致：settings → timer，不交叉。

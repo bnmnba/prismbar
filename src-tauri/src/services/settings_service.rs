@@ -1,4 +1,4 @@
-use crate::models::anchor::{Edge, WindowAnchor};
+use crate::models::anchor::{BarArea, Edge, WindowAnchor};
 use crate::models::clock::ClockBoard;
 use crate::models::timer::{TimerConfig, TimerState, TodayRounds};
 use crate::models::todo::TodoBoard;
@@ -27,6 +27,8 @@ const CLOCK_BOARD_KEY: &str = "clock.board";
 /// `MODULES` 改的数据。归一化（丢未知 id、补缺失 id）在前端做——模块清单只在 `MODULES` 里，
 /// Rust 不认识模块 id（铁律 19）。
 const MODULES_ORDER_KEY: &str = "modules.order";
+/// 柱体贴哪一圈边界：`rcMonitor`（整块屏，默认）或 `rcWork`（工作区）。ADR-018 §11。
+const BAR_AREA_KEY: &str = "bar.area";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -344,6 +346,22 @@ impl SettingsStore {
         Ok(vpx)
     }
 
+    /// 柱体贴哪一圈边界（`bar.area`）。没写过 / 值不认识都回 `Monitor`——
+    /// 那是迁移前所有存档的实际行为，升级后不该把柱体挪走（ADR-018 §11）。
+    pub fn bar_area(&self) -> BarArea {
+        self.values
+            .get(BAR_AREA_KEY)
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_bar_area(&mut self, area: BarArea) -> Result<BarArea, String> {
+        let value = serde_json::to_value(area).map_err(|e| format!("柱体区域序列化失败：{e}"))?;
+        self.values.insert(BAR_AREA_KEY.to_string(), value);
+        self.flush()?;
+        Ok(area)
+    }
+
     /// 计时配置（`timer.config`）。没写过就是默认值；解析失败打日志并整份回默认——
     /// 与 `timer_state` 损坏回 `idle` 同一精神：宁可丢一次自定义，不可让应用起不来。
     ///
@@ -537,6 +555,25 @@ mod tests {
         assert_eq!(store.set_ui_scale(9.0).unwrap(), UI_SCALE_MAX);
         assert_eq!(store.set_ui_scale(0.1).unwrap(), UI_SCALE_MIN);
         assert_eq!(store.set_ui_scale(f64::NAN).unwrap(), UI_SCALE_DEFAULT);
+    }
+
+    #[test]
+    fn bar_area_defaults_to_monitor_and_round_trips() {
+        let mut store = store("area");
+
+        // 老存档没有这个键：行为必须与加开关之前一样（贴整块屏）
+        assert_eq!(store.bar_area(), BarArea::Monitor);
+
+        store.set_bar_area(BarArea::Work).unwrap();
+        assert_eq!(store.bar_area(), BarArea::Work);
+
+        // 重新 load：确认写进磁盘的是 "work"，不是只活在内存里
+        let dir = store.path.parent().expect("测试目录必有父级");
+        assert_eq!(SettingsStore::load(dir).bar_area(), BarArea::Work);
+
+        // 手改坏值不该让柱体消失，回默认
+        store.values.insert(BAR_AREA_KEY.to_string(), serde_json::json!("两边都不要"));
+        assert_eq!(store.bar_area(), BarArea::Monitor);
     }
 
     #[test]

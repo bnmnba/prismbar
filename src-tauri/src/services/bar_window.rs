@@ -22,16 +22,18 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
-    DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
-    PAINTSTRUCT, Polygon, ReleaseDC, SRCCOPY, SelectObject, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, EndPaint, EnumDisplayMonitors, FillRect, GetDC, GetMonitorInfoW, HDC,
+    HMONITOR, InvalidateRect, MonitorFromWindow, PAINTSTRUCT, Polygon, ReleaseDC, SRCCOPY,
+    SelectObject, MONITORINFO, MONITOR_DEFAULTTONEAREST, PS_SOLID,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
@@ -43,7 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::models::anchor::{to_px, Edge, Rect, WindowAnchor};
+use crate::models::anchor::{to_px, BarArea, Edge, Rect, WindowAnchor};
 use crate::models::bar::{BarColumn, BarModule, BarSource, Tone, BAR_MODULES};
 use crate::services::settings_service::SettingsStore;
 use crate::services::{bar_service, panel_service, timer_service, window_service};
@@ -88,17 +90,30 @@ const CLASS_NAME: &[u16] = &[
 /// 柱窗口句柄；0 = 还没建出来。
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 
-/// 柱窗此刻在哪块屏上：显示器矩形 + 缩放。
+/// 柱窗所在屏的**两个矩形**与缩放，由握着 `HWND` 的窗口线程量出来。
 ///
-/// 柱窗的**矩形**不在这里——那是 `bar_service::rect` 由柱体输入算出来的，任何线程都算得对。
-/// 面板与工具窗要贴柱体内侧（`panel_service::place_window`），它们缺的正是"柱在哪块屏、
-/// 那块屏的 dpr 是多少"：只有握着 `HWND` 的柱窗口线程知道。
+/// 这里存原始的两个矩形，不存"当前选中了哪个"：`bar_service::rect` 与面板定位在别的线程上，
+/// 若存选中的那一个，改开关后面板会读到窗口线程还没来得及更新的旧值（面板悬在任务栏上）。
+/// 谁要用，就按当时的 `bar.area` 调 `area()` 自己挑。
 #[derive(Debug, Clone, Copy)]
 pub struct BarScreen {
-    /// 显示器物理矩形（含任务栏）。
-    pub screen: Rect,
+    /// 整块屏（`rcMonitor`，含任务栏）。
+    pub monitor: Rect,
+    /// 工作区（`rcWork`，躲开任务栏与其它 appbar）。
+    pub work: Rect,
     /// 该显示器的缩放（1.0 = 100%）。
     pub dpr: f64,
+}
+
+impl BarScreen {
+    /// 按设置挑出柱体该贴的那圈边界。工作区尺寸异常（手改过系统配置）时退回整块屏，
+    /// 宁可压在任务栏上，也不能让柱体贴到一个零尺寸的矩形上消失。
+    pub fn area(self, area: BarArea) -> Rect {
+        match area {
+            BarArea::Work if self.work.width > 0 && self.work.height > 0 => self.work,
+            _ => self.monitor,
+        }
+    }
 }
 
 fn screen_slot() -> &'static Mutex<Option<BarScreen>> {
@@ -372,10 +387,20 @@ unsafe extern "system" fn wndproc(
 
         WM_SET_VISIBLE => {
             let show = wparam != 0;
+            let Some(state) = (unsafe { state_of(hwnd) }) else {
+                return 0;
+            };
+            let state = unsafe { &mut *state };
             // SAFETY: 只改可见性；显示时不激活（柱体永久不抢前台）。
             unsafe {
                 let command = if show { SW_SHOWNOACTIVATE } else { SW_HIDE };
                 ShowWindow(hwnd, command);
+            }
+            // 藏起来这段时间表面可能已经被系统收走（截屏、取色、遮屏都走这条路）：
+            // 重新露面时把指纹清掉再排一次重绘，免得回来是一条空白。
+            if show {
+                state.painted = None;
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
             }
             0
         }
@@ -508,19 +533,30 @@ fn apply_refresh(hwnd: HWND, state: &mut BarUi) {
         return;
     };
     let anchor = read_anchor(&state.app);
-    let (screen, dpr) = match monitor_of(hwnd) {
+    let probe = match monitor_of(hwnd) {
         Ok(value) => value,
         Err(error) => {
             eprintln!("[prismbar] 读不到显示器：{error}");
             return;
         }
     };
+    let dpr = probe.dpr;
+    let screen = probe.area(read_area(&state.app));
 
     let k = dpr * frame.ui_scale;
     state.k = k;
 
     // 矩形由 `bar_service` 算：面板定位用的是同一个函数，两处不会各算一套（ADR-018 §3）
     let rect = bar_service::rect_of(&frame, screen, k, &anchor);
+
+    // 拖动中**不搬窗口**：1Hz 的定时刷新（`scheduler_tick` → `bar_service::refresh`）每次都按
+    // 锚点重算矩形，硬排会把手里的窗口每秒拽回原位、再被下一次 `drag_to` 拽回来，看上去
+    // 就是"拖动未松手时每秒消失、原位闪一下"（2026-11-28 实机）。松手时 `snap` 会写新锚点
+    // 再刷新一次，几何由那一次落地；拖动期间这里只更新 `k` 与屏幕快照。
+    if drag_in_flight(state) {
+        set_screen(probe);
+        return;
+    }
 
     // 尺寸与位置一次性落地，且不激活窗口（ADR-003 §2.6）
     // SAFETY: hwnd 是本线程的活窗口。
@@ -537,7 +573,7 @@ fn apply_refresh(hwnd: HWND, state: &mut BarUi) {
     }
 
     // 别的线程（面板、工具窗的定位）要知道柱在哪块屏上、dpr 多少，留一份出去
-    set_screen(BarScreen { screen, dpr });
+    set_screen(probe);
 
     if state.shown {
         unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
@@ -555,6 +591,13 @@ fn apply_refresh(hwnd: HWND, state: &mut BarUi) {
         }
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
+
+    // 显示之前画的那一帧**不算数**：没显示过的窗口表面是会被丢掉的，`ShowWindow`
+    // 之后系统会再发一次 `WM_PAINT`。指纹留着的话，那一次会被判成"和上次一样"直接跳过，
+    // 于是柱体整条空白——只要计时不在跑、状态不变，它就永远不出现
+    // （2026-11-28 实机：顶边 119×7 的窗口在位、可见、可点，就是一格像素都没画）。
+    // 清掉指纹，让那次 WM_PAINT 老老实实再画一遍。
+    state.painted = None;
     state.shown = true;
 }
 
@@ -689,10 +732,10 @@ fn draw_column(
         let under = if over_fill { color } else { TRACK };
         let strip_color = blend_white(under, 0.6);
 
+        // 细带永远贴**屏幕内侧**那一边：右/下边的内侧是坐标小的那头，左/上边是坐标大的那头
         let (s0, s1) = match edge {
-            Edge::Right | Edge::Top => (a0, a0 + band),
-            Edge::Left => (a1 - band, a1),
-            Edge::Bottom => (a0, a0 + band),
+            Edge::Right | Edge::Bottom => (a0, a0 + band),
+            Edge::Left | Edge::Top => (a1 - band, a1),
         };
         fill_span(dc, edge, along, marker, strip_len, s0, s1, strip_color);
     }
@@ -719,19 +762,41 @@ fn triangle(
         [
             POINT { x: 0, y: 0 },
             POINT { x: 0, y: across - 1 },
-            POINT { x: marker, y: mid },
+            // 尖落在 `marker - 1` 而不是 `marker`：三角的轴向宽度必须正好等于让位那一段，
+            // 否则顶尖会多啃掉柱体 1 px（顶边实测：尖伸进了兜底柱第一列）
+            POINT {
+                x: (marker - 1).max(0),
+                y: mid,
+            },
         ]
     };
 
-    // SAFETY: 画刷在本函数内成对创建/释放；points 是栈上的三个点。
+    // SAFETY: 画刷/画笔在本函数内成对创建/释放；points 是栈上的三个点。
     unsafe {
         let brush = CreateSolidBrush(STARTABLE);
         if brush.is_null() {
             return;
         }
-        let previous = SelectObject(dc, brush);
+        // `Polygon` 会用当前画笔勾边，而默认画笔是黑色的：不换掉的话三角外面会描一圈
+        // 1px 黑边，起点那一小截看着像"描边三角"（2026-11-28 实机量到，深色柱体上很明显）。
+        let pen = CreatePen(PS_SOLID, 1, STARTABLE);
+
+        let previous_brush = SelectObject(dc, brush);
+        let previous_pen = if pen.is_null() {
+            std::ptr::null_mut()
+        } else {
+            SelectObject(dc, pen)
+        };
+
         Polygon(dc, points.as_ptr(), points.len() as i32);
-        SelectObject(dc, previous);
+
+        if !previous_pen.is_null() {
+            SelectObject(dc, previous_pen);
+        }
+        SelectObject(dc, previous_brush);
+        if !pen.is_null() {
+            DeleteObject(pen as _);
+        }
         DeleteObject(brush as _);
     }
 }
@@ -754,6 +819,15 @@ fn column_ranges(edge: Edge, across: i32, columns: &[BarColumn], k: f64) -> Vec<
         *last = (*last + (across - sum)).max(1);
     }
 
+    // 左 / 上两条边的"内侧"在坐标大的那一头：**只把位置镜像过去，宽度不跟着走**。
+    // 早先直接 `ranges.reverse()`，等于把宽度序列倒过来配到模块上——兜底柱（2 vpx）
+    // 比内容柱（3 vpx）细的时候，顶边/左边看起来就是"内容柱反而更细"，
+    // 一粗一细还左右颠倒（ADR-018 §4）。
+    let mirrored = matches!(edge, Edge::Left | Edge::Top);
+    if mirrored {
+        widths.reverse();
+    }
+
     let mut ranges = Vec::with_capacity(widths.len());
     let mut cursor = 0;
     for width in widths {
@@ -761,8 +835,7 @@ fn column_ranges(edge: Edge, across: i32, columns: &[BarColumn], k: f64) -> Vec<
         cursor += width;
     }
 
-    // 左 / 上两条边的"内侧"在反面，区间要反过来对应（ADR-003 §2.4）
-    if matches!(edge, Edge::Left | Edge::Top) {
+    if mirrored {
         ranges.reverse();
     }
 
@@ -902,7 +975,25 @@ fn on_click(hwnd: HWND, state: &mut BarUi, right: bool, x: i32, y: i32) {
     }
 }
 
-/// 拖动中：按光标位移搬窗口，夹在该显示器的工作区内（ADR-003 §2.7）。
+/// 是否真的有一次"拖动"在进行（已越过阈值、且左键仍按着）。
+///
+/// 顺带丢弃**悬挂**的拖动状态：`SetCapture` 保证了正常情况下 `WM_LBUTTONUP` 一定回到这里，
+/// 但 capture 被系统抢走时那条消息可能永远不来。状态一旦卡住，`apply_refresh` 就会一直跳过
+/// 搬窗口，柱体从此不再跟锚点走——所以用左键的实时状态兜一次底，发现没按着就当场清掉。
+fn drag_in_flight(state: &mut BarUi) -> bool {
+    let Some(drag) = state.drag.as_ref() else {
+        return false;
+    };
+    let moved = drag.moved;
+    // SAFETY: 纯查询，读的是本线程消息队列里最新的键鼠状态。
+    if unsafe { GetKeyState(VK_LBUTTON as i32) } >= 0 {
+        state.drag = None;
+        return false;
+    }
+    moved
+}
+
+/// 拖动中：按光标位移搬窗口，夹在所选区域合成的桌面包围盒内（ADR-003 §2.7）。
 fn drag_to(hwnd: HWND, state: &mut BarUi) {
     let Some(drag) = state.drag.as_mut() else {
         return;
@@ -927,9 +1018,9 @@ fn drag_to(hwnd: HWND, state: &mut BarUi) {
     let mut x = drag.origin.left + dx;
     let mut y = drag.origin.top + dy;
 
-    if let Some(work) = work_area(hwnd) {
-        x = x.clamp(work.left, (work.right - width).max(work.left));
-        y = y.clamp(work.top, (work.bottom - height).max(work.top));
+    if let Some(desk) = desktop_bounds(read_area(&state.app)) {
+        x = x.clamp(desk.left, (desk.right - width).max(desk.left));
+        y = y.clamp(desk.top, (desk.bottom - height).max(desk.top));
     }
 
     // 用 SetWindowPos 而不是 Tauri 的 set_position：后者会激活窗口，前台应用就丢焦点了
@@ -953,13 +1044,16 @@ fn snap(hwnd: HWND, state: &BarUi) {
         return;
     };
     let anchor = read_anchor(&state.app);
-    let (screen, dpr) = match monitor_of(hwnd) {
+    let probe = match monitor_of(hwnd) {
         Ok(value) => value,
         Err(error) => {
             eprintln!("[prismbar] 吸附失败：{error}");
             return;
         }
     };
+    let dpr = probe.dpr;
+    // 吸附与摆放必须按同一圈边界：选了工作区却按整块屏吸附，松手会跳到任务栏上
+    let screen = probe.area(read_area(&state.app));
 
     let mut rect: RECT = unsafe { std::mem::zeroed() };
     // SAFETY: rect 是局部变量。
@@ -1018,8 +1112,20 @@ fn read_anchor(app: &AppHandle) -> WindowAnchor {
     }
 }
 
-/// 窗口所在显示器的物理矩形与缩放（1.0 = 100%）。
-fn monitor_of(hwnd: HWND) -> Result<(Rect, f64), String> {
+/// 当前选择的柱体边界。`Monitor` 是默认值，也是老存档的实际行为。
+fn read_area(app: &AppHandle) -> BarArea {
+    let settings = app.state::<Mutex<SettingsStore>>();
+    match settings.lock() {
+        Ok(store) => store.bar_area(),
+        Err(_) => {
+            eprintln!("[prismbar] 配置状态已损坏，柱体区域用默认");
+            BarArea::default()
+        }
+    }
+}
+
+/// 窗口所在显示器的两个矩形与缩放（1.0 = 100%）。
+fn monitor_of(hwnd: HWND) -> Result<BarScreen, String> {
     // SAFETY: 纯查询；hwnd 是本线程的活窗口。
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1037,31 +1143,97 @@ fn monitor_of(hwnd: HWND) -> Result<(Rect, f64), String> {
         let mut dpi_y: u32 = 96;
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
 
-        let rect = Rect {
-            x: info.rcMonitor.left,
-            y: info.rcMonitor.top,
-            width: info.rcMonitor.right - info.rcMonitor.left,
-            height: info.rcMonitor.bottom - info.rcMonitor.top,
+        let rect = |rc: &RECT| Rect {
+            x: rc.left,
+            y: rc.top,
+            width: rc.right - rc.left,
+            height: rc.bottom - rc.top,
         };
-        Ok((rect, dpi_x.max(96) as f64 / 96.0))
+        Ok(BarScreen {
+            monitor: rect(&info.rcMonitor),
+            work: rect(&info.rcWork),
+            dpr: dpi_x.max(96) as f64 / 96.0,
+        })
     }
 }
 
-/// 窗口所在显示器的工作区（不含任务栏）：拖动时夹在里面。
-fn work_area(hwnd: HWND) -> Option<RECT> {
-    // SAFETY: 纯查询。
-    unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if monitor.is_null() {
-            return None;
-        }
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return None;
-        }
-        Some(info.rcWork)
+/// 柱体允许被拖到的桌面包围盒（物理坐标）。跟随 `bar.area`：整块屏模式含任务栏，
+/// 工作区模式不含——**夹取与吸附必须按同一圈边界**。
+///
+/// 原先"拖动夹工作区、松手吸附按整块屏"是两套坐标系：拖到底边被任务栏挡住，
+/// 一松手又跳到屏幕边缘，一次拖动出现两段位移（ADR-003 §2.7）。现在选哪圈，
+/// 从摆放、拖动到吸附全程都是它。
+///
+/// 用全部显示器的包围盒而不是当前那块：跨屏拖动时窗口可以先跨在两块屏之间，
+/// 松手再由 `snapped_to` 按最近边吸附，不需要在缝上额外做一次跳转。
+fn desktop_bounds(area: BarArea) -> Option<RECT> {
+    /// `EnumDisplayMonitors` 的回调不能闭包，累计值与所选区域经 `dwData` 传进来。
+    struct Collect {
+        acc: RECT,
+        area: BarArea,
+        seen: bool,
     }
+
+    // SAFETY: `data` 是 `desktop_bounds` 栈上那个 Collect 的地址，回调同步执行。
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _clip: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        if data == 0 {
+            return 1;
+        }
+        let state = unsafe { &mut *(data as *mut Collect) };
+
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return 1;
+        }
+        let rc = match state.area {
+            BarArea::Monitor => &info.rcMonitor,
+            BarArea::Work => &info.rcWork,
+        };
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            return 1;
+        }
+
+        if !state.seen {
+            state.acc = *rc;
+            state.seen = true;
+        } else {
+            state.acc.left = state.acc.left.min(rc.left);
+            state.acc.top = state.acc.top.min(rc.top);
+            state.acc.right = state.acc.right.max(rc.right);
+            state.acc.bottom = state.acc.bottom.max(rc.bottom);
+        }
+        1
+    }
+
+    let mut state = Collect {
+        acc: RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        area,
+        seen: false,
+    };
+    // SAFETY: 回调只写 state，且调用期间它一直活着。
+    let ok = unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            &mut state as *mut Collect as LPARAM,
+        )
+    };
+    if ok == 0 || !state.seen {
+        return None;
+    }
+    Some(state.acc)
 }
 
 fn client_size(hwnd: HWND) -> (i32, i32) {
@@ -1179,6 +1351,24 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_edges_move_positions_but_not_widths() {
+        // 顶边 / 左边是"位置镜像"：第 0 条该占屏幕内侧那一头，但**宽度必须还是它自己的**。
+        // 早先直接把结果数组倒过来，宽度序列跟着倒，兜底柱（2 vpx）反而比内容柱厚
+        // （2026-11-28 实机：顶边一条 3 px、一条 4 px，左右还颠倒）。
+        let columns = [column("timer", 3.0, 0.0), column("guard", 2.0, 1.0)];
+
+        // k = 1.3：3 vpx → 4 px、2 vpx → 3 px，厚度 7
+        let right = column_ranges(Edge::Right, 7, &columns, 1.3);
+        assert_eq!(right, vec![(0, 4), (4, 7)]);
+
+        // 左边 / 上边：内容柱在坐标大的那头，宽度仍是 4；兜底柱贴屏幕边缘，宽 3
+        let left = column_ranges(Edge::Left, 7, &columns, 1.3);
+        assert_eq!(left, vec![(3, 7), (0, 3)]);
+        let top = column_ranges(Edge::Top, 7, &columns, 1.3);
+        assert_eq!(top, vec![(3, 7), (0, 3)]);
+    }
+
+    #[test]
     fn brighten_takes_ten_percent_on_each_channel() {
         // 0x10 * 1.2 = 19.2 → 19
         assert_eq!(brighten(rgb(0x10, 0x20, 0x30), 1.2), rgb(19, 38, 58));
@@ -1192,6 +1382,21 @@ mod tests {
         assert_eq!(blend_white(rgb(0, 0, 0), 0.6), rgb(153, 153, 153));
         // 全白仍是白
         assert_eq!(blend_white(rgb(255, 255, 255), 0.6), rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn area_chooses_monitor_or_work_and_falls_back_on_empty_work() {
+        let probe = BarScreen {
+            monitor: Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            work: Rect { x: 0, y: 0, width: 1920, height: 1040 },
+            dpr: 1.0,
+        };
+        assert_eq!(probe.area(BarArea::Monitor).height, 1080);
+        assert_eq!(probe.area(BarArea::Work).height, 1040);
+
+        // 工作区是零尺寸时退回整块屏：柱体不能因为系统的怪配置而消失
+        let broken = BarScreen { work: Rect { x: 0, y: 0, width: 0, height: 0 }, ..probe };
+        assert_eq!(broken.area(BarArea::Work), probe.monitor);
     }
 
     #[test]

@@ -65,6 +65,21 @@ impl Default for WindowAnchor {
     }
 }
 
+/// 柱体贴上去的那一圈边界（ADR-018 §11）。
+///
+/// 同一块显示器上有两个矩形：`rcMonitor`（整块屏，含任务栏）与 `rcWork`（工作区，躲开
+/// 任务栏与其它 appbar）。柱体贴哪一圈由用户决定——屏角圆得厉害、任务栏又正好在柱体那条边时，
+/// "压在任务栏上"与"让开任务栏"各有各的道理，代码不该替谁决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarArea {
+    /// 整块屏：柱体外缘就是屏幕的外缘（默认）。任务栏盖住的最外圈像素靠兜底柱补。
+    #[default]
+    Monitor,
+    /// 工作区：柱体让开任务栏，贴在工作区的边上。
+    Work,
+}
+
 /// 物理像素矩形，与 Tauri 的 PhysicalPosition / PhysicalSize 对齐。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {

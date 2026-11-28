@@ -2,7 +2,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import cursorPick from '../assets/cursor-pick.svg'
 import {
   OVERLAY_CLOSED,
   OVERLAY_OPENED,
@@ -160,7 +159,6 @@ onUnmounted(() => {
   <div
     class="overlay"
     :class="[mode === null ? 'is-idle' : `is-${mode}`]"
-    :style="mode === 'pick' ? { cursor: `url(${cursorPick}) 1 1, crosshair` } : undefined"
     @contextmenu.prevent
     @pointerdown="onDown"
     @pointermove="onMove"
@@ -191,6 +189,17 @@ onUnmounted(() => {
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/*
+ * 取色：吸管。用 32×32 PNG，不用 SVG——Chromium 不把 SVG 当光标解码，
+ * `url()` 静默失败就退成后面的 `crosshair`（实机表现："点了取色，指针还是十字"）。
+ * 热点 `1 1` = 尖端那个像素，必须和取样点重合（ADR-017 §4.1）。
+ * `?no-inline`：默认会被内联成 base64，这里要一个真实文件地址——光标是系统去加载的，
+ * 留一份能直接打开看的 PNG，出问题时好排查。
+ */
+.is-pick {
+  cursor: url('../assets/cursor-pick.png?no-inline') 1 1, crosshair;
 }
 
 /* 框选：十字光标由这里给。系统光标形状归指针下的窗口，覆盖层就是那个窗口 */

@@ -13,6 +13,8 @@ export interface UiMetrics {
   guardWidth: number
   /** 当前这条边是否被用户改过；`false` 时设置页显示"默认" */
   guardWidthSet: boolean
+  /** 柱体贴哪一圈：`monitor` = 整块屏（含任务栏），`work` = 工作区（避开任务栏） */
+  area: 'monitor' | 'work'
 }
 
 export const getMetrics = () => invoke<UiMetrics>('ui_get_metrics')
@@ -43,6 +45,9 @@ export const setTickWidth = (vpx: number) => invoke<UiMetrics>('ui_set_tick_widt
 
 /** 改兜底柱宽度，写当前贴边那一格。 */
 export const setGuardWidth = (vpx: number) => invoke<UiMetrics>('ui_set_guard_width', { vpx })
+
+/** 改柱体所贴的边界：整块屏 / 工作区。柱体与面板同一次重排。 */
+export const setArea = (area: UiMetrics['area']) => invoke<UiMetrics>('ui_set_area', { area })
 
 /**
  * 面板里的 `--ui-scale`：**不随缩放缩小，只随它放大**（ADR-011 §2.7）。

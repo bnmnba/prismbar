@@ -182,6 +182,7 @@ pub fn run() {
             commands::ui::ui_set_scale,
             commands::ui::ui_set_tick_width,
             commands::ui::ui_set_guard_width,
+            commands::ui::ui_set_area,
             commands::panel::panel_toggle,
             commands::panel::panel_close,
             commands::panel::panel_request,

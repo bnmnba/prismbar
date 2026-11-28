@@ -14,6 +14,7 @@ Rust 单测管不到的东西（窗口层级、焦点、剪贴板、真实像素
 | 文件 | 内容 |
 |---|---|
 | `ui-lib.ps1` | 窗口枚举与分类（`$Bands`）、点坐标、按键、抓屏、读像素、开面板 / 开工具窗口（`$UI`）。只能点源，不直接运行 |
+| `make-cursor.mjs` | **不是探针**：把 `src/assets/cursor-pick.svg` 栅格化成 `src/assets/cursor-pick.png`（32×32 透明）。改完吸管图形跑 `pnpm make-cursor`，找不到浏览器时用 `CHROME_PATH` 指定 |
 
 ## 常用
 

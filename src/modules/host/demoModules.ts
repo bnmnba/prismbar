@@ -28,6 +28,8 @@ export type SettingItem =
   | { kind: 'scale'; label: string; min: number; max: number; step: number; note: string }
   | { kind: 'tick-width'; label: string; min: number; max: number; note: string }
   | { kind: 'guard-width'; label: string; min: number; max: number; note: string }
+  /** 柱体贴整块屏还是工作区：两个具名选项，不是布尔开关（ADR-018 §11） */
+  | { kind: 'area'; label: string; note: string }
   | { kind: 'autostart'; label: string; note: string }
   | { kind: 'version'; label: string }
   /** 时长：界面编辑分钟，存储是秒（ADR-004 §4） */
@@ -213,6 +215,11 @@ export const MODULES: ModuleEntry[] = [
           min: GUARD_WIDTH_MIN,
           max: GUARD_WIDTH_MAX,
           note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。设为 0 则这条柱不显示，本页仍从「我的 → 应用设置」进。',
+        },
+        {
+          kind: 'area',
+          label: '柱体贴边到',
+          note: '整块屏：贴到屏幕外缘，即使那儿是任务栏，柱体也压在上面。工作区：让开任务栏，贴到工作区的外缘——拖动时也不会被拖到任务栏上。',
         },
         {
           kind: 'autostart',

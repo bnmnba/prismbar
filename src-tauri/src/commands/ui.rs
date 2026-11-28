@@ -1,3 +1,4 @@
+use crate::models::anchor::BarArea;
 use crate::services::{bar_service, panel_service};
 use crate::services::settings_service::SettingsStore;
 use serde::Serialize;
@@ -22,6 +23,8 @@ pub struct UiMetrics {
     pub guard_width: f64,
     /// 当前这条边是否被用户改过。`false` 时设置页显示"默认"。
     pub guard_width_set: bool,
+    /// 柱体贴哪一圈边界：整块屏（含任务栏）或工作区（ADR-018 §11）。
+    pub area: BarArea,
 }
 
 fn read(store: &SettingsStore) -> UiMetrics {
@@ -35,6 +38,7 @@ fn read(store: &SettingsStore) -> UiMetrics {
         tick_width: store.tick_width(),
         guard_width,
         guard_width_set,
+        area: store.bar_area(),
     }
 }
 
@@ -66,7 +70,7 @@ pub fn ui_set_scale(
     };
 
     if changed {
-        apply_scale(&app)?;
+        reflow(&app)?;
         app.emit(UI_METRICS_CHANGED, metrics)
             .map_err(|e| format!("广播界面度量失败：{e}"))?;
     }
@@ -130,11 +134,42 @@ pub fn ui_set_guard_width(
     Ok(metrics)
 }
 
-/// 缩放变了之后重摆两个窗口：柱体按新 k 重算矩形，面板若已存在则重新贴到它内侧。
+/// 改柱体所贴的边界：整块屏（`rcMonitor`，含任务栏）或工作区（`rcWork`，避开任务栏）。
+///
+/// 矩形由柱窗口线程按同一份设置重算，面板若开着也跟着挪——两处必须同一次落地，
+/// 否则切换到工作区后面板还悬在任务栏那一行（ADR-018 §11）。
+#[tauri::command]
+pub fn ui_set_area(
+    area: BarArea,
+    app: AppHandle,
+    settings: State<'_, Mutex<SettingsStore>>,
+) -> Result<UiMetrics, String> {
+    let (metrics, changed) = {
+        let mut store = settings
+            .lock()
+            .map_err(|_| "配置状态已损坏".to_string())?;
+        let before = store.bar_area();
+        let next = store.set_bar_area(area)?;
+
+        (read(&store), next != before)
+    };
+
+    if changed {
+        reflow(&app)?;
+        app.emit(UI_METRICS_CHANGED, metrics)
+            .map_err(|e| format!("广播界面度量失败：{e}"))?;
+    }
+
+    Ok(metrics)
+}
+
+/// 影响柱体摆放的设置变了（缩放、柱体区域）之后重摆两个窗口：
+/// 柱体按新输入重排，面板若已存在则重新贴到它内侧。
 ///
 /// 柱体是原生窗（ADR-018）：它自己的窗口线程按快照重排，这里只叫它一声，不碰它的矩形。
-/// 面板定位读的是**新设置算出来的**矩形（`bar_service::rect`），所以不必等窗口线程画完。
-fn apply_scale(app: &AppHandle) -> Result<(), String> {
+/// 面板定位读的是**新设置算出来的**矩形（`bar_service::rect`，区域在读取那一刻按设置挑），
+/// 所以不必等窗口线程画完。
+fn reflow(app: &AppHandle) -> Result<(), String> {
     bar_service::refresh(app);
 
     if let Some(panel) = panel_service::existing(app) {

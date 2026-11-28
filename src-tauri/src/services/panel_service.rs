@@ -147,7 +147,7 @@ pub(crate) fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(window)
 }
 
-/// 把面板摆到柱体的内侧，并对齐到工作区里。
+/// 把面板摆到柱体的内侧，并对齐到柱体所选的那圈边界里。
 ///
 /// 位置每次打开都重算：柱体可能刚被拖到别的边，尺寸也可能因柱数变化过。
 pub fn place(app: &AppHandle) -> Result<(), String> {
@@ -169,17 +169,22 @@ pub fn place_window(
     width_vpx: f64,
     height_vpx: f64,
 ) -> Result<(), String> {
-    let (edge, ui_scale) = {
+    let (edge, ui_scale, area) = {
         let settings = app.state::<Mutex<SettingsStore>>();
         let store = settings
             .lock()
             .map_err(|_| "配置状态已损坏".to_string())?;
-        (store.anchor().unwrap_or_default().edge, store.ui_scale())
+        (
+            store.anchor().unwrap_or_default().edge,
+            store.ui_scale(),
+            store.bar_area(),
+        )
     };
 
     let on_screen = bar_window::screen()?;
     let bar = bar_service::rect(app)?;
-    let screen = on_screen.screen;
+    // 与柱体同一次选边：切换区域时面板立刻跟着挪，不等柱窗口线程写回快照
+    let screen = on_screen.area(area);
     let k = panel_factor(on_screen.dpr, ui_scale);
 
     let max_width = (screen.width as f64 * PANEL_MAX_RATIO).round() as i32;

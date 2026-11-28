@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "check": "vue-tsc --noEmit",
     "preview": "vite preview",
+    "make-cursor": "node scripts/make-cursor.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

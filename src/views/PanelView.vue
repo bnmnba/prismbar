@@ -41,6 +41,7 @@ import {
   applyScale,
   getMetrics,
   panelScale,
+  setArea,
   setGuardWidth,
   setScale,
   setTickWidth,
@@ -58,7 +59,13 @@ type Page =
   | { kind: 'mine' }
 
 const page = ref<Page>({ kind: 'run', moduleId: TAB_MODULES[0]?.id ?? '' })
-const metrics = ref<UiMetrics>({ scale: 1, tickWidth: 2, guardWidth: 2, guardWidthSet: false })
+const metrics = ref<UiMetrics>({
+  scale: 1,
+  tickWidth: 2,
+  guardWidth: 2,
+  guardWidthSet: false,
+  area: 'monitor',
+})
 const autostart = ref<AutostartState>({ enabled: false, available: false })
 const version = ref('—')
 const busy = ref(false)
@@ -189,6 +196,7 @@ interface Row {
     | 'version'
     | 'autostart'
     | 'scale'
+    | 'area'
     | 'width'
     | 'minutes'
     | 'count'
@@ -233,6 +241,8 @@ function toRow(item: ModuleSettingItem): Row {
       return { ...base, kind: 'autostart', note: item.note }
     case 'scale':
       return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: item.note }
+    case 'area':
+      return { ...base, kind: 'area', note: item.note }
     case 'minutes':
       return { ...base, kind: 'minutes', key: item.key, note: item.note }
     case 'count':
@@ -545,6 +555,19 @@ async function nudge(kind: 'scale' | 'tick' | 'guard', delta: number) {
   }
 }
 
+/** 切柱体所贴的边界。两个具名选项，点哪个就存哪个，不靠取反猜。 */
+async function chooseArea(area: UiMetrics['area']) {
+  if (busy.value || metrics.value.area === area) return
+  busy.value = true
+  try {
+    metrics.value = await setArea(area)
+  } catch (error) {
+    console.error('[prismbar] 修改柱体区域失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
 /** 两个柱宽共用一条通路：`tick` 改刻度，`guard` 改兜底柱。 */
 async function nudgeWidth(widthKind: 'tick' | 'guard' | null, delta: number) {
   if (widthKind === null) return
@@ -829,6 +852,29 @@ function onKeydown(event: KeyboardEvent) {
               <span v-if="tooThin" class="setting-note is-warn">
                 缩放低于 0.8 时柱体会细到接近 1 物理像素，可能看不清。
               </span>
+            </template>
+
+            <!-- 柱体区域：两个具名选项，切的时候柱体与面板一起重摆 -->
+            <template v-else-if="row.kind === 'area'">
+              <span class="segment">
+                <button
+                  type="button"
+                  :class="{ 'is-on': metrics.area === 'monitor' }"
+                  :disabled="busy"
+                  @click="chooseArea('monitor')"
+                >
+                  整块屏幕
+                </button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': metrics.area === 'work' }"
+                  :disabled="busy"
+                  @click="chooseArea('work')"
+                >
+                  工作区
+                </button>
+              </span>
+              <span class="setting-note">{{ row.note }}</span>
             </template>
 
             <!-- 时长：直接键入。越界由 Rust 夹取，回填的是最终生效值 -->
@@ -1510,6 +1556,33 @@ function onKeydown(event: KeyboardEvent) {
   min-width: calc(46 * var(--vpx));
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* 两个具名模式：选中项用与开关一致的强调色，未选中的仍可点 */
+.segment {
+  display: flex;
+  gap: calc(4 * var(--vpx));
+}
+
+.segment button {
+  height: var(--btn-h);
+  padding: 0 var(--btn-pad);
+  border: 1px solid var(--panel-line);
+  background: transparent;
+  color: var(--panel-fg-dim);
+  font: inherit;
+  font-size: var(--btn-font);
+  cursor: pointer;
+}
+
+.segment button.is-on {
+  color: var(--panel-fg);
+  border-color: var(--phase-short-break);
+}
+
+.segment button:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .switch {

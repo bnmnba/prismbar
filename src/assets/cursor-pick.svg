@@ -3,6 +3,10 @@
     吸管光标（ADR-017 §4.1）。热点在 (1,1)，也就是尖端那个像素——
     热点必须和取样点重合，否则取到的是光标旁边那一格。
     黑体 + 白描边：任何底色上都读得出轮廓，不必按深浅切换两套图。
+
+    **这是素材，不是跑起来的那份**：Chromium 不把 SVG 当光标解码，
+    真正被 `cursor: url()` 引用的是 `cursor-pick.png`（32×32，透明底）。
+    改完这里跑 `pnpm make-cursor` 重新生成，两份不要手改。
   -->
   <path d="M1 1 L1 7.2 L7.2 1 Z" fill="#111" stroke="#fff" stroke-width="0.9" stroke-linejoin="miter"/>
   <path d="M4.6 4.6 L15 15" stroke="#111" stroke-width="4.2" stroke-linecap="butt"/>
