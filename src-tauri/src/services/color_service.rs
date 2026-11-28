@@ -426,27 +426,42 @@ pub(crate) fn save_png(
     capture: &Capture,
     suffix: &str,
 ) -> Result<String, String> {
-    use std::io::Write;
-
-    let dir = app
-        .path()
-        .picture_dir()
-        .map_err(|e| format!("找不到图片目录：{e}"))?
-        .join("Prismbar");
+    let dir = default_save_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建目录 {} 失败：{e}", dir.display()))?;
 
     let path = dir.join(format!("截屏-{}{suffix}.png", local_stamp()));
-    let bytes = encode_png(capture)?;
+    save_png_at(capture, &path)?;
+    Ok(path.to_string_lossy().to_string())
+}
 
+/// 截屏产物的默认落点：`图片\Prismbar`。自动存盘往这里写，另存为对话框从这里开始浏览。
+pub(crate) fn default_save_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
+        .path()
+        .picture_dir()
+        .map_err(|e| format!("找不到图片目录：{e}"))?
+        .join("Prismbar"))
+}
+
+/// 贴图「保存」弹对话框时的默认文件名（本地时间）。
+pub(crate) fn suggested_file_name() -> String {
+    format!("截屏-{}.png", local_stamp())
+}
+
+/// 把像素编成 PNG 落到调用者给的路径。落点与文件名由调用方决定——
+/// 工具箱截屏是自动存盘，贴图「保存」走系统另存为对话框（ADR-015 §4.1）。
+pub(crate) fn save_png_at(capture: &Capture, path: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let bytes = encode_png(capture)?;
     let file =
-        std::fs::File::create(&path).map_err(|e| format!("创建 {} 失败：{e}", path.display()))?;
+        std::fs::File::create(path).map_err(|e| format!("创建 {} 失败：{e}", path.display()))?;
     let mut sink = std::io::BufWriter::new(file);
     sink.write_all(&bytes)
         .map_err(|e| format!("落盘 {} 失败：{e}", path.display()))?;
     sink.flush()
         .map_err(|e| format!("落盘 {} 失败：{e}", path.display()))?;
-
-    Ok(path.to_string_lossy().to_string())
+    Ok(())
 }
 
 /// 把抓下来的像素编成 PNG 字节。**只用于落盘**：贴图走 `encode_bmp`（理由见那里）。

@@ -15,6 +15,7 @@
 //! 贴图数量由用户决定（1~2 张是常态），比"一个共享 UI 线程 + 跨线程派发"简单得多；
 //! 仓库里 `shot-hotkey`、`topmost-keeper` 也是这个形状。
 
+use std::os::windows::ffi::OsStrExt;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -27,6 +28,9 @@ use crate::services::color_service::{self, Capture};
 use crate::services::pin_service::{BAND_CSS, BandSide};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetSaveFileNameW, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OPENFILENAMEW,
+};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap,
@@ -810,13 +814,21 @@ fn activate(state: &mut PinState, hwnd: HWND, btn: Btn) {
             });
         }
         Btn::Save => {
+            // 位置由用户在系统另存为对话框里定：确认了再合成落盘，取消就什么都不发生。
+            // 对话框在窗口线程里开（模态、属主是贴图窗，消息循环归它代跑，窗口不卡）；
+            // 合成与编码仍在后台线程——编码一张 4K 也要 0.27 秒（ADR-015 §4）。
+            let Some(path) = pick_save_path(hwnd, &state.app) else {
+                return;
+            };
             let capture = state.capture.clone();
             let shapes = state.shapes.shapes().to_vec();
-            let app = state.app.clone();
             let hwnd_value = hwnd as isize;
             thread::spawn(move || {
                 let ok = match annotation::composite(&capture, &shapes) {
-                    Ok(with_shapes) => color_service::save_png(&app, &with_shapes, "").is_ok(),
+                    Ok(with_shapes) => {
+                        color_service::save_png_at(&with_shapes, std::path::Path::new(&path))
+                            .is_ok()
+                    }
                     Err(error) => {
                         eprintln!("[prismbar] 合成批注失败：{error}");
                         false
@@ -847,6 +859,44 @@ fn activate(state: &mut PinState, hwnd: HWND, btn: Btn) {
             unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
         }
     }
+}
+
+/// 弹系统「另存为」对话框（通用对话框，comdlg32）。返回用户选的路径；取消返回 `None`。
+///
+/// 起点是 `图片\Prismbar`（目录不存在就尽力建一个，建不成对话框退回图片目录，无碍）、
+/// 默认名 `截屏-<本地时间>.png`；`OFN_OVERWRITEPROMPT` 让覆盖已存在文件时系统先问一声，
+/// 默认扩展名兜住只敲了文件名的情况。窄图没有批注簇也有「保存」，行为相同。
+fn pick_save_path(hwnd: HWND, app: &AppHandle) -> Option<String> {
+    const FILE_BUF: usize = 1024; // 宽字符数，够放长路径
+    const DEF_EXT: &[u16] = &[b'p' as u16, b'n' as u16, b'g' as u16, 0];
+
+    let dir = match color_service::default_save_dir(app) {
+        Ok(dir) => {
+            let _ = std::fs::create_dir_all(&dir);
+            dir.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>()
+        }
+        // 图片目录拿不到就不给初始目录，让系统自己挑上次的位置。
+        Err(_) => Vec::new(),
+    };
+    let mut file: Vec<u16> = color_service::suggested_file_name().encode_utf16().collect();
+    file.resize(FILE_BUF, 0);
+    let filter: Vec<u16> = "PNG 图片\0*.png\0所有文件\0*.*\0\0".encode_utf16().collect();
+
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrInitialDir = if dir.is_empty() { std::ptr::null() } else { dir.as_ptr() };
+    ofn.lpstrDefExt = DEF_EXT.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
+
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0)?;
+    Some(String::from_utf16_lossy(&file[..len]))
 }
 
 /// 画一帧。`dc` 可以是窗口 DC（首次显示前）或 `WM_PAINT` 给的 DC。
