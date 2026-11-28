@@ -14,11 +14,13 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::services::window_service;
 
-/// 藏起自己的窗口之后等多久再抓屏：窗口是异步藏起来的，立刻抓会把柱体与工具窗口截进去。
+/// 等窗口藏起来的上限：超过这么久还没藏完就不等了（记一行 error，照常抓）。
 ///
-/// 这个数只是"让系统把事情做完"的余量，真正保证抓到的是藏好之后那一帧的是
-/// `wait_hidden_frame` 里的 `DwmFlush`——纯 sleep 是猜，猜短了图里就有残影。
-const HIDE_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+/// 这个数只在异常时才走到——正常一次藏窗口是同步的、或者一步之内完成。
+const HIDE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// 观察"藏完了没有"的间隔：只为别空转，不是等待时长。
+const HIDE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 pub const COLOR_PICKED: &str = "color:picked";
 pub const PICK_CANCELLED: &str = "color:pick-cancelled";
@@ -122,6 +124,30 @@ pub(crate) fn hide_overlays(app: &AppHandle) -> Hidden {
     hidden
 }
 
+impl Hidden {
+    /// 本该藏起来、此刻却还看得见的那些 label。空 = 都藏完了。
+    ///
+    /// 判据走 `IsWindowVisible`（系统给的答案），不是我们自己记的"已经调过 hide"：
+    /// 面板与工具窗走的是 Tauri 的 `hide()`，那只是把命令投给主线程，调完不等于藏完。
+    fn still_visible(&self, app: &AppHandle) -> Vec<&'static str> {
+        let mut labels: Vec<&'static str> = Vec::new();
+        if self.bar {
+            labels.push("bar");
+        }
+        if self.panel {
+            labels.push("panel");
+        }
+        labels.extend(self.tools.iter().copied());
+
+        labels.retain(|label| {
+            app.get_webview_window(label)
+                .map(|window| window_service::is_visible(&window))
+                .unwrap_or(false)
+        });
+        labels
+    }
+}
+
 pub(crate) fn restore_overlays(app: &AppHandle, hidden: &Hidden) {
     if hidden.bar {
         if let Some(bar) = app.get_webview_window("bar") {
@@ -165,10 +191,32 @@ pub(crate) fn restore_overlays(app: &AppHandle, hidden: &Hidden) {
 
 /// 藏好之后等到"藏好之后的那一帧"再动手。
 ///
-/// 两步各管一件事：`sleep` 让系统把隐藏命令处理完，`DwmFlush` 等合成器把新画面真正画出来。
-/// 少了后一步，抓到的可能是淡出途中的半透明窗口（实测：截屏 PNG 里有一层窗口残影）。
-pub(crate) fn wait_hidden_frame() {
-    std::thread::sleep(HIDE_SETTLE);
+/// 旧版是固定 `sleep(150ms)`——那是猜。藏并不都是同步的（面板与工具窗走 Tauri 的
+/// `hide()`，要等主线程把命令处理掉），猜短了会抓到自己，猜长了每次截图白等 150 ms。
+/// 现在改成**看**：盯 `IsWindowVisible`，窗口真的不见了才往下走，最多等 `HIDE_DEADLINE`。
+///
+/// 之后仍要 `DwmFlush`：窗口"不可见"与"合成器交出一帧没有它的画面"是两件事，
+/// 少了这一步抓到的可能是淡出途中的半透明窗口（ADR-015 §4）。
+pub(crate) fn wait_hidden_frame(app: &AppHandle, hidden: &Hidden) {
+    let started = std::time::Instant::now();
+
+    loop {
+        let pending = hidden.still_visible(app);
+        if pending.is_empty() {
+            break;
+        }
+        if started.elapsed() >= HIDE_DEADLINE {
+            // 藏不掉也照抓：产物可能带上自己的残影，但那比"截图失败"好。这件事要说出来。
+            eprintln!(
+                "[prismbar] 窗口藏了 {:?} 仍在屏上：{}，这次截图可能带残影",
+                HIDE_DEADLINE,
+                pending.join("、")
+            );
+            break;
+        }
+        std::thread::sleep(HIDE_POLL);
+    }
+
     window_service::flush_composition();
 }
 
@@ -177,7 +225,7 @@ pub(crate) fn wait_hidden_frame() {
 /// 两条去向都失败才算失败；只成一条时返回值说清是哪一条成了（`copied` / `file`）。
 pub fn screenshot(app: &AppHandle) -> Result<ShotView, String> {
     let hidden = hide_overlays(app);
-    wait_hidden_frame();
+    wait_hidden_frame(app, &hidden);
 
     let capture = capture_virtual_screen();
     restore_overlays(app, &hidden);

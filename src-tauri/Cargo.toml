@@ -27,7 +27,9 @@ png = "0.18"
 # 只为一件事：接管柱窗口过程，让点击不抢焦点；置顶重申用前台事件钩子；
 # 今日番茄数要本地日期（GetLocalTime 取用户所在时区的"今天"）；
 # 取色与截屏要抓屏（GDI）并写剪贴板（DataExchange / Memory），截屏快捷键要 RegisterHotKey；
-# 截屏要关掉窗口的隐藏淡出动画并等合成器吐一帧（Dwm），否则图里会留下半透明的窗口残影。
+# 截屏要关掉窗口的隐藏淡出动画并等合成器吐一帧（Dwm），否则图里会留下半透明的窗口残影；
+# 探针 `examples/probe_ulw.rs` 要声明 DPI 感知并读窗口 DPI（HiDpi），否则量到的"1 像素"
+# 会被系统按虚拟化放大（贴图原生化的可行性验证）。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
@@ -39,6 +41,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
 ] }

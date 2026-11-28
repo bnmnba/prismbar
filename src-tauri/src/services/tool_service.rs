@@ -2,10 +2,11 @@
 //!
 //! 只有"需要一个自己的页面"的工具才开窗口：取色要能盖在别的程序上看颜色、要一页色卡。
 //! 截屏与录屏只要一个选区，走覆盖层，不在这里（ADR-015 §4）。
-//! 窗口懒创建——没点过卡片就一个窗口都不多。
+//! 窗口由启动预热提前建好（`window_pool::warm`），点卡片时只是把它显示出来。
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::services::window_pool::{self, Kind};
 use crate::services::window_service;
 
 /// 一个工具窗口。
@@ -35,12 +36,18 @@ pub fn find(id: &str) -> Option<&'static ToolWindow> {
 
 /// 取工具窗口；没有就建一个（先不显示）。
 ///
-/// 与面板同一条约束：**必须在 async 命令里调用**——`build()` 要等主线程把 WebView2
-/// 初始化完，同步命令自己就占着主线程，一等就死锁（见 `panel_service::ensure`）。
+/// 正常情况下窗口已由启动预热建好，这里只是从池里取；真正建窗那条路仍必须在
+/// 异步命令里走（`build()` 要等主线程把 WebView2 初始化完，见 `window_pool::acquire`）。
 pub fn ensure(app: &AppHandle, tool: &ToolWindow) -> Result<WebviewWindow, String> {
-    if let Some(window) = app.get_webview_window(tool.label) {
-        return Ok(window);
-    }
+    window_pool::acquire(app, Kind::Tool(tool.label)).map(|taken| taken.window)
+}
+
+/// 建一个工具窗口（先不显示）。尺寸与标题留在这一张表里，池只负责调度。
+pub(crate) fn build(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    let tool = TOOL_WINDOWS
+        .iter()
+        .find(|tool| tool.label == label)
+        .ok_or_else(|| format!("没有这个工具窗口：{label}"))?;
 
     let window = WebviewWindowBuilder::new(app, tool.label, WebviewUrl::App("index.html".into()))
         .title(tool.title)

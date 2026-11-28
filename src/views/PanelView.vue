@@ -639,7 +639,8 @@ onMounted(async () => {
     }),
   )
 
-  // 首次创建面板时，那次点击的广播早于本窗口加载完成，所以还要主动取一次待办
+  // 窗口是这一次刚建出来时，那次点击的广播早于本窗口加载完成，所以还要主动取一次；
+  // 预热过的面板取到的是 null——切换走下面的 `panel:module` 监听。
   try {
     const requested = await takePanelRequest()
     if (requested !== null) openRun(requested)

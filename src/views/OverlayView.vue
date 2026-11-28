@@ -3,7 +3,6 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import cursorPick from '../assets/cursor-pick.svg'
-import MaskStage from '../components/overlay/MaskStage.vue'
 import {
   OVERLAY_CLOSED,
   OVERLAY_OPENED,
@@ -16,14 +15,16 @@ import {
 import type { OverlayMode, OverlayRect } from '../services/overlayService'
 
 /**
- * 覆盖层（ADR-017）。一个窗口铺满虚拟屏，四种用途：
+ * 覆盖层（ADR-017）。一个窗口铺满虚拟屏，三种用途：
  *
  * ```text
  * pick    完全透明，只换光标      —— 不画像素，BitBlt 抓到的就是桌面原色
- * shot    压暗 + 选区挖洞 + 尺寸    —— 确认后由 Rust 藏一次覆盖层再抓
+ * shot    压暗 + 选区挖洞 + 尺寸    —— 确认后由 Rust 从露面之前抓好的那一帧里裁
  * record  同 shot，提示不同        —— 只交矩形
- * mask    遮屏本体在 MaskStage 里
  * ```
+ *
+ * **遮屏不在这里**（2026-11-28 修订）：它每块屏一个 `mask-N` 窗口，见 `MaskView.vue`。
+ * 选区要能跨屏拖动，跨窗口拖不了，所以取色与框选仍然共用这一个铺虚拟屏的窗口。
  *
  * **这一页不算坐标**：选区的大小位置全来自 `overlay:rect`，Rust 用 `GetCursorPos`
  * 取点、换算成相对窗口的 CSS 像素再发过来。DOM 只负责"什么时候按下了"。
@@ -104,9 +105,6 @@ async function confirm() {
 
 async function cancel() {
   if (mode.value === null) return
-  // 遮屏只能等它自己到点、或点那个（可能还锁着的）按钮：Esc 不是它的出口，
-  // 否则「关掉之后只能等时间到」这条配置就成了空话（ADR-017 §4.4）
-  if (mode.value === 'mask') return
 
   try {
     await cancelOverlay()
@@ -169,10 +167,7 @@ onUnmounted(() => {
     @pointerup="onUp"
     @dblclick="confirm"
   >
-    <!-- 遮屏：本体在 MaskStage 里，铺满、压暗、带倒计时与「提前结束」 -->
-    <MaskStage v-if="mode === 'mask'" />
-
-    <template v-else-if="selecting">
+    <template v-if="selecting">
       <!-- 压暗 + 挖洞：一层 box-shadow 就够，既不截图也不拼四块（ADR-017 §4.2） -->
       <div v-if="rect === null" class="dim" />
       <div v-else class="hole" :style="holeStyle">
@@ -186,7 +181,7 @@ onUnmounted(() => {
 
 <style scoped>
 /*
- * 四种模式共用这一个根。**透明底色不给 pick 涂任何像素**：
+ * 三种模式共用这一个根。**透明底色不给 pick 涂任何像素**：
  * 涂一层 rgba(0,0,0,.003) 虽然人眼看不出，但 BitBlt 抓到的每个像素都会暗 0.4%，
  * `#FFFFFF` 变成 `#FEFEFE`（ADR-017 §2.1）。
  */

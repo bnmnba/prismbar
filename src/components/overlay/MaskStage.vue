@@ -14,9 +14,12 @@ import type { MaskView } from '../../services/maskService'
 import { applyScale, getMetrics, panelScale } from '../../services/uiService'
 
 /**
- * 遮屏（GLOSSARY §3「遮屏」）。它是覆盖层的 `mask` 模式——窗口、铺屏、层级都在
- * `overlay_service` 里，这一页只管三件事：写剩余秒数、画一条已过的进度、
- * 在允许的时刻给出「提前结束」（ADR-017 §4.4）。
+ * 遮屏（GLOSSARY §3「遮屏」）。它渲染在**每块屏一个**的 `mask-N` 窗口里（ADR-017 §4.4 修订），
+ * 铺屏、层级、焦点都在 Rust 的 `mask_window` / `overlay_service` 里，这一页只管三件事：
+ * 写剩余秒数、画一条已过的进度、在允许的时刻给出「提前结束」。
+ *
+ * 每块屏各画一份同一组读数——时刻只有一份（`mask:*` 事件广播给所有窗口），
+ * 居中落在各自那块屏的中央，不会像铺虚拟屏时那样把数字拆到两块屏的缝上。
  *
  * 所有判定都来自 Rust 给的三个时刻。这里既不自己数秒（`remaining--` 会因节流而偏），
  * 也不自己决定什么时候消失——到点由 1Hz 调度线程收窗子，本页只跟着 `mask:hidden` 清屏。

@@ -112,6 +112,36 @@ pub fn virtual_screen_rect() -> Result<Rect, String> {
     Err("虚拟屏矩形目前只在 Windows 上实现".to_string())
 }
 
+/// 每块显示器各占的物理矩形，顺序照系统给的（主屏不保证排第一）。
+///
+/// 遮屏每块屏一个窗口，靠它切分（ADR-017 §4.4 修订）。**不合并、不去重**：
+/// 显示器在系统里怎么排，就怎么盖。读不到或一块都没有时报错，不猜一个"主屏"顶上。
+pub fn monitor_rects(app: &tauri::AppHandle) -> Result<Vec<Rect>, String> {
+    let monitors = app
+        .available_monitors()
+        .map_err(|e| format!("读不到显示器列表：{e}"))?;
+
+    let rects: Vec<Rect> = monitors
+        .iter()
+        .map(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            Rect {
+                x: position.x,
+                y: position.y,
+                width: size.width as i32,
+                height: size.height as i32,
+            }
+        })
+        .collect();
+
+    if rects.is_empty() {
+        return Err("没有可用的显示器".to_string());
+    }
+
+    Ok(rects)
+}
+
 /// 系统光标的全局物理坐标。
 ///
 /// 覆盖层的所有坐标都从这里来，前端只报"什么时候按下了/移动了"（ADR-017 §3）：

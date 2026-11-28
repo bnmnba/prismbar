@@ -3,6 +3,7 @@ use tauri::{
 };
 
 use crate::models::anchor::{Edge, Rect};
+use crate::services::window_pool::{self, Kind, Taken};
 use crate::services::{anchor_service, window_service};
 
 /// 面板的逻辑尺寸（vpx）。
@@ -26,7 +27,7 @@ fn panel_factor(dpr: f64, ui_scale: f64) -> f64 {
     anchor_service::physical_factor(dpr, ui_scale.max(1.0))
 }
 
-/// 已存在的面板窗口。面板是懒创建的：没点过柱体就一个窗口都不多。
+/// 已存在的面板窗口。预热之后它一直活着（藏着）；`None` 只出现在预热还没建到它时。
 pub fn existing(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("panel")
 }
@@ -34,7 +35,7 @@ pub fn existing(app: &AppHandle) -> Option<WebviewWindow> {
 /// 收起面板；本来就没开时什么也不做。
 ///
 /// 返回值是**收起之前**是否开着——调用方据此判断"这一下点击算收起，不是打开"。
-/// 只 hide 不销毁窗口：页面状态、滚动位置都保留。
+/// 只隐藏不销毁窗口：页面状态、滚动位置都保留，窗口留在池里等下一次取用。
 pub fn hide_if_open(app: &AppHandle) -> Result<bool, String> {
     let Some(window) = existing(app) else {
         return Ok(false);
@@ -43,20 +44,24 @@ pub fn hide_if_open(app: &AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
 
-    window.hide().map_err(|e| format!("收起面板失败：{e}"))?;
+    window_pool::release(&window)?;
     Ok(true)
 }
 
 /// 取面板；没有就建一个（先不显示）。
 ///
-/// **必须在 async 命令里调用**：`build()` 会等 WebView2 初始化完成，
+/// **必须在异步命令里调用**：`build()` 会等 WebView2 初始化完成，
 /// 而初始化要靠主线程的消息泵；同步命令本身就跑在主线程上，一等就谁也动不了。
 /// 首次实现踩过这个坑——窗口建出来一半、命令永不返回、面板既没定位也没显示。
-pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
-    if let Some(window) = existing(app) {
-        return Ok(window);
-    }
+///
+/// `fresh` 表示这一次是刚建的：面板页面此刻还没订阅事件，调用方要留一份补偿数据
+/// （ADR-006 §3）。
+pub fn ensure(app: &AppHandle) -> Result<Taken, String> {
+    window_pool::acquire(app, Kind::Panel)
+}
 
+/// 建面板窗口（先不显示）。尺寸与窗口参数留在这里，池只负责"什么时候建、建几个"。
+pub(crate) fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     let window = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("index.html".into()))
         .title("彩虹柱")
         .inner_size(PANEL_W_VPX, PANEL_H_VPX)

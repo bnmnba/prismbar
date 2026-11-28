@@ -26,13 +26,6 @@ static PANEL_FOCUSED: AtomicBool = AtomicBool::new(false);
 /// "窗口 1.6 秒建出、5.5 秒才显示"更早，又不至于抢在正常路径前面把薄柱闪出来。
 const FALLBACK_SHOW: Duration = Duration::from_secs(2);
 
-/// 覆盖层窗口的预热延时。
-///
-/// 覆盖层（取色 / 框选 / 遮屏）不在启动时建（见 `overlay_service::ensure`），
-/// 但它第一次真要用时也不该"现建现闪"：WebView2 建窗要一两秒，那两秒里窗口已经
-/// 盖在屏幕上了、页面还没画出来。启动稳定之后再悄悄建好，藏在后台等着。
-const OVERLAY_PREWARM: Duration = Duration::from_secs(6);
-
 /// 再睡多久到下一个整秒（墙上时钟）。
 ///
 /// 多等 1 ms 是防"早到"：`sleep` 提前醒来（或系统时间刚好落在边界前）时读到的是**上一秒**，
@@ -45,22 +38,6 @@ fn sleep_until_next_second() {
 
     // `nanos < 1e9`，减法不会下溢：结果落在 1 ms ~ 1.001 s 之间。
     std::thread::sleep(Duration::from_nanos(1_000_000_000 - nanos + 1_000_000));
-}
-
-/// 按 label 从 `tauri.conf.json` 取一份窗口配置。
-///
-/// 两个窗口在配置里都是 `create: false`，由本文件亲手建。原因见 `run()` 里的注释。
-fn window_config(
-    app: &tauri::App,
-    label: &str,
-) -> Result<tauri::utils::config::WindowConfig, Box<dyn std::error::Error>> {
-    app.config()
-        .app
-        .windows
-        .iter()
-        .find(|config| config.label == label)
-        .cloned()
-        .ok_or_else(|| format!("tauri.conf.json 里没有 {label} 窗口").into())
 }
 
 /// 启动阶段要用的存档目录（ADR-005 §5 / ADR-016 §2）。
@@ -186,20 +163,21 @@ pub fn run() {
             // 截屏窗口会照实说"被占用"；截屏按钮本身照常可用。
             services::color_service::start_hotkey(app.handle().clone());
 
-            // 柱窗口由这里亲手建：配置里两个窗口都是 `create: false`。
+            // 柱窗口由这里亲手建——走窗口池，与其他窗口同一个创建点。配置里所有窗口
+            // 都是 `create: false`。
             //
             // Tauri 会在调用 `setup` **之前**把 `create: true` 的窗口全部建好，而
             // `app.manage()` 只能在这里做——那样柱窗的页面会先跑起来并开始调命令，
             // 每一次启动读取都撞上 "state not managed"（2026-11-24 实测：四路读取全失败，
             // 柱体退化成一条默认柱、计时柱干脆不出现）。顺序必须是「先 manage，后建窗」。
             //
-            // 遮屏窗口同理，但它连启动时都不建：它是低频提醒，建窗代价却实打实
-            // （实测这台机器上第二个窗口要好几秒，正好把柱体拖到 9 秒后才露面）。
-            let window = tauri::webview::WebviewWindowBuilder::from_config(
+            // 柱窗口是唯一在主线程上建的：它得赶在预热之前露面；这里已经握着 `App`，
+            // 不存在"等主线程消息泵"的问题。
+            let window = services::window_pool::acquire(
                 app.handle(),
-                &window_config(app, "bar")?,
+                services::window_pool::Kind::Bar,
             )?
-            .build()?;
+            .window;
 
             // 柱窗口在 tauri.conf.json 里是 visible=false：先按锚点定位，**先不显示**。
             // 显示交给第一次 `bar_set_layout`——默认布局只有一条柱，按它 show 出来的
@@ -215,14 +193,10 @@ pub fn run() {
             services::window_service::keep_topmost(&window)?;
             services::window_service::show_when_ready(window, FALLBACK_SHOW);
 
-            // 覆盖层窗口晚一点建好（见 OVERLAY_PREWARM）：只在后台线程建，主线程建会死等 WebView2。
-            let warmer = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(OVERLAY_PREWARM);
-                if let Err(error) = services::overlay_service::ensure(&warmer) {
-                    eprintln!("[prismbar] 预热覆盖层窗口失败：{error}");
-                }
-            });
+            // 其余窗口全部交给窗口池预热：面板、工具窗、覆盖层、遮屏（每屏一个）。
+            // 不预热的话，第一次点柱体要现建一个 WebView2——这台机器上 4 秒级（TODO O）；
+            // 那一等的用户体感就是"点了没反应"。顺序与间隔写在 `window_pool::warm` 里。
+            services::window_pool::warm(app.handle().clone());
 
             Ok(())
         })

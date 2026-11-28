@@ -1,5 +1,5 @@
 use crate::commands::window::geometry;
-use crate::services::{panel_service, tool_service, window_service};
+use crate::services::{panel_service, tool_service, window_pool, window_service};
 use tauri::{AppHandle, WebviewWindow};
 
 /// 打开一个工具窗口。已经开着就摆回柱体内侧并抬到前面，不重建 WebView
@@ -27,8 +27,8 @@ pub async fn tool_open(id: String, app: AppHandle) -> Result<(), String> {
 
 /// 收起调用它的那个窗口（工具窗口标题栏的 ×）。
 ///
-/// 只隐藏不销毁：下次打开是同一个页面、同一个选择。
+/// 只隐藏不销毁（归还池）：下次打开是同一个页面、同一个选择。
 #[tauri::command]
 pub fn tool_close(window: WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|e| format!("收起窗口失败：{e}"))
+    window_pool::release(&window)
 }

@@ -1,11 +1,11 @@
-//! 覆盖层：一个窗口铺满虚拟屏，四个用途（ADR-017）。
+//! 覆盖层：取色 / 框选 / 录屏共用一个铺满虚拟屏的窗口（ADR-017）。
 //!
 //! ```text
 //! 模式      视觉                      光标   取帧
 //! pick      无（完全透明）             吸管   BitBlt 1×1，不藏窗
 //! shot      压暗 + 选区挖洞 + 尺寸      十字   露面之前先抓一整帧，确认时从里面裁
 //! record    同 shot，提示文字不同       十字   本轮只交矩形
-//! mask      暗色 + 文案 + 倒计时         箭头   不取帧
+//! mask      —— 不在这里 ——              ——    每块屏一个 `mask-*` 窗口（ADR-017 §4.4 修订）
 //! ```
 //!
 //! 框选的取帧时刻从"确认时"挪到了"露面之前"（2026-11-27）：确认那条路上不再有藏窗口、
@@ -24,7 +24,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::models::anchor::Rect;
 use crate::services::color_service::{self, Capture, Hidden};
-use crate::services::{pin_service, window_service};
+use crate::services::window_pool::{self, Kind};
+use crate::services::{mask_window, pin_service, window_service};
 
 /// 窗口 label。旧名 `mask` 只描述四种用途里的一种，会让下一个人以为它是"遮屏专用"。
 pub const OVERLAY_WINDOW: &str = "overlay";
@@ -35,6 +36,9 @@ pub const OVERLAY_CLOSED: &str = "overlay:closed";
 pub const RECORD_REGION: &str = "record:region";
 
 /// 一次覆盖层的用途。
+///
+/// `Mask` 不铺这个窗口（见 `mask_window`），但它仍占用这条通道：遮屏进行时调取色 /
+/// 框选会被拒绝（ADR-017 §5.3），"同一时刻只有一件事在盖屏"这条规则只写在这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -216,12 +220,18 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
     // 先立旗再抢焦点：抢焦点会触发前台事件，柱体的置顶重申此刻就该跳过（ADR-017 §5.2）
     window_service::set_overlay_open(true);
 
+    // 遮屏是**每块屏一个**窗口（ADR-017 §4.4 修订）：它不碰这个铺虚拟屏的窗口，
+    // 也不发 `overlay:opened`——遮屏页只听 `mask:*`，两套窗口各画各的、互不遮挡。
+    if mode == Mode::Mask {
+        return mask_window::cover_all(app);
+    }
+
     let window = ensure(app)?;
     let screen = window_service::virtual_screen_rect()?;
 
     // 框选的像素必须在压暗层露面**之前**抓好：抓完再显示，确认时只从内存里裁。
-    // 反过来（先显示、确认时藏一次再抓）要等 `wait_hidden_frame`，那 150 ms 正好压在
-    // "松手到出图"这段可感路径上（ADR-017 §4.2）。
+    // 反过来（先显示、确认时藏一次再抓）要把"藏窗口 + 等一帧"这段等待压在
+    // "松手到出图"这条可感路径上（ADR-017 §4.2）。
     if mode == Mode::Shot {
         let frame = freeze(app, screen)?;
         if let Some(hidden) = attach(app, Some(frame))? {
@@ -234,7 +244,7 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
     }
 
     window_service::cover_topmost(&window, screen)?;
-    // 四种模式都抢焦点：要收 Esc，遮屏还要挡住键盘输入（ADR-017 §5.1）
+    // 三种模式都抢焦点：要收 Esc、要收 Enter 与双击（遮屏的焦点在 `mask_window` 里抢）
     window_service::bring_to_front(&window)?;
 
     app.emit(OVERLAY_OPENED, Opened { mode })
@@ -244,11 +254,11 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
 /// 抓一整帧虚拟屏，此时覆盖层还没露面（`ensure` 建的窗口 `visible=false`）。
 ///
 /// 抓之前先把自家窗口藏起来：柱体贴在最上层、面板与工具窗会盖住要截的那块，
-/// 不藏就会一起进图。藏完仍要等一帧（`wait_hidden_frame`）——`ShowWindow(SW_HIDE)`
-/// 之后 DWM 还有一段淡出，立刻抓会抓到自己的半透明残影。
+/// 不藏就会一起进图。藏完还要等到"真的看不见"再等一帧（`wait_hidden_frame`）：
+/// 窗口不可见、与合成器交出一帧没有它的画面是两件事，差这一步就会抓到淡出途中的残影。
 fn freeze(app: &AppHandle, screen: Rect) -> Result<(Frozen, Hidden), String> {
     let hidden = color_service::hide_overlays(app);
-    color_service::wait_hidden_frame();
+    color_service::wait_hidden_frame(app, &hidden);
 
     match color_service::capture_rect(screen.x, screen.y, screen.width, screen.height) {
         Ok(capture) => Ok((
@@ -313,6 +323,10 @@ fn close_with(app: &AppHandle, reason: CloseReason, mut error: Option<String>) -
             eprintln!("[prismbar] 收起覆盖层失败：{failed}");
         }
     }
+
+    // 遮屏那一组是独立窗口（§4.4 修订）。两套不会同时开着，所以这里一律都收：
+    // `SW_HIDE` 对已经藏着的窗口是空操作，比"先判断这次是谁"少一条分支、也少一处漏收。
+    mask_window::hide_all(app);
 
     window_service::set_overlay_open(false);
 
@@ -568,23 +582,18 @@ pub fn cancel(app: &AppHandle) -> Result<(), String> {
     close_with(app, CloseReason::Cancelled, None)
 }
 
-/// 取覆盖层窗口；没有就按 `tauri.conf.json` 的配置建一个（先不显示）。
+/// 取覆盖层窗口；没有就从池里建一个（先不显示）。
 ///
 /// **只能在非主线程调用**：`build()` 要等主线程的消息泵跑完 WebView2 初始化，
-/// 在主线程上调会互相等死（同 `mask_service::ensure` 的理由）。
+/// 在主线程上调会互相等死（同 `panel_service::ensure` 的理由）。
 pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
-    if let Some(window) = app.get_webview_window(OVERLAY_WINDOW) {
-        return Ok(window);
-    }
+    window_pool::acquire(app, Kind::Overlay).map(|taken| taken.window)
+}
 
-    let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|config| config.label == OVERLAY_WINDOW)
-        .cloned()
-        .ok_or_else(|| "tauri.conf.json 里没有覆盖层窗口".to_string())?;
+/// 建覆盖层窗口（先不显示）。参数全部来自 `tauri.conf.json` 的 `overlay` 那条——
+/// 遮屏窗口是拿同一份配置换 label 建的（见 `mask_window::build`）。
+pub(crate) fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let config = window_pool::config_of(app, OVERLAY_WINDOW)?;
 
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())

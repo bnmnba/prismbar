@@ -121,10 +121,11 @@ impl MaskService {
     }
 }
 
-/// 开始遮屏：先落状态与广播，再由覆盖层把整个虚拟屏盖上。
+/// 开始遮屏：先落状态与广播，再由覆盖层把每一块屏盖上。
 ///
-/// 铺满**所有**屏（ADR-017 §4.4）：原先只盖柱体所在那块，另一块是亮的，等于没提醒。
-/// 窗口、光标、层级全交给 `overlay_service`——遮屏只是它的一种模式。
+/// **每块显示器一个窗口**（ADR-017 §4.4 修订）：原先只盖虚拟屏的外接矩形，而那不是屏幕——
+/// 倒计时会居中到两块屏的缝上，顶部进度线也只出现在最高那块屏的顶边。
+/// 窗口、层级、焦点全交给 `overlay_service`——遮屏仍是它的一种模式，只是这套窗口按屏切分。
 pub fn show(app: &AppHandle, config: &TimerConfig) -> Result<MaskView, String> {
     let view = {
         let state = app.state::<Mutex<MaskService>>();
