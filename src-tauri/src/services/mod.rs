@@ -1,3 +1,4 @@
+pub mod annotation;
 pub mod autostart_service;
 pub mod bar_service;
 pub mod bar_window;
