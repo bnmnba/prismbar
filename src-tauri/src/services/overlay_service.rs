@@ -587,7 +587,7 @@ pub fn cancel(app: &AppHandle) -> Result<(), String> {
 /// **只能在非主线程调用**：`build()` 要等主线程的消息泵跑完 WebView2 初始化，
 /// 在主线程上调会互相等死（同 `panel_service::ensure` 的理由）。
 pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
-    window_pool::acquire(app, Kind::Overlay).map(|taken| taken.window)
+    window_pool::acquire(app, Kind::Overlay)
 }
 
 /// 建覆盖层窗口（先不显示）。参数全部来自 `tauri.conf.json` 的 `overlay` 那条——

@@ -190,23 +190,7 @@ export function readClock(item: ClockItem, nowMs: number): ClockReading {
   }
 }
 
-/** 上柱的那一条；`null` = 没有条目上柱（柱体上那条柱不存在）。 */
-export function barItemOf(board: ClockBoard): ClockItem | null {
-  if (board.barId === null) return null
-  return board.items.find((item) => item.id === board.barId) ?? null
-}
-
-/** 柱体此刻该画什么；`null` = 没有上柱条目，那条柱根本不存在。 */
-export interface ClockBarState {
-  fill: number
-  overdue: boolean
-}
-
-export function barStateOf(board: ClockBoard, nowMs: number): ClockBarState | null {
-  const item = barItemOf(board)
-  // 没有周期就只有"已过多久"，画不出比例：柱体上不该出现一条永远空着的柱
-  if (item === null || item.durationSeconds === null) return null
-
-  const reading = readClock(item, nowMs)
-  return { fill: reading.fill, overdue: reading.overdue }
-}
+/*
+ * 柱体上的「上柱」那条柱不再由前端算：`bar_service::clock_bar` 在 Rust 里按同一份计时板
+ * 算出比例与超限，直接画进柱窗口（ADR-018 §8）。前端只负责面板里的那份读数。
+ */

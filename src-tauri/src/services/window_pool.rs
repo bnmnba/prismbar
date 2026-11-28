@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::utils::config::WindowConfig;
-use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 
 use crate::services::{mask_window, overlay_service, panel_service, tool_service, window_service};
 
@@ -27,11 +27,11 @@ use crate::services::{mask_window, overlay_service, panel_service, tool_service,
 /// 上限比实测的建窗时间（4 秒级）留足余量：等不到就报错，不无限挂住调用方。
 const BUILD_WAIT: Duration = Duration::from_secs(20);
 
-/// 预热从柱窗露面之后再等多久。
+/// 预热从柱体露面之后再等多久。
 ///
-/// 柱窗自己也要几秒（TODO O：4–6 秒是 WebView2 建窗本身）。预热抢在它前面
-/// 会把柱体拖得更晚出现——先让用户看见柱，再把其余窗口在后台补满。
-const WARM_DELAY: Duration = Duration::from_millis(1500);
+/// 柱体是原生窗口（ADR-018），1 ms 就画完了；这条延时现在只是"别在启动那一下
+/// 同时抢 CPU"，让柱体的第一帧稳稳落地。等待时间由"柱窗要几秒"降到了零点几秒。
+const WARM_DELAY: Duration = Duration::from_millis(300);
 
 /// 预热每一步之间的间隔。同时建几个 WebView2 只会互相抢进程启动，串行反而更快。
 const WARM_GAP: Duration = Duration::from_millis(400);
@@ -39,8 +39,6 @@ const WARM_GAP: Duration = Duration::from_millis(400);
 /// 一个窗口位。`label` 由它自己给（遮屏是每屏一个）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// 柱窗口。只在启动时建一次，不参与归还（它没有关闭入口）。
-    Bar,
     Panel,
     Overlay,
     /// 工具窗口，按 `tool_service::TOOL_WINDOWS` 里的 label 认。
@@ -52,21 +50,12 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> String {
         match self {
-            Kind::Bar => "bar".to_string(),
             Kind::Panel => "panel".to_string(),
             Kind::Overlay => overlay_service::OVERLAY_WINDOW.to_string(),
             Kind::Tool(label) => label.to_string(),
             Kind::Mask(index) => mask_window::label(index),
         }
     }
-}
-
-/// `acquire` 的结果。
-pub struct Taken {
-    pub window: WebviewWindow,
-    /// 这一次是不是刚建出来的。只有这种情形下"页面还没订阅"才成立，
-    /// 调用方据此决定要不要留一份补偿数据（见 `commands::panel::panel_toggle`）。
-    pub fresh: bool,
 }
 
 /// 正在建的 label。只为"同一个位不被两条线程同时建"存在。
@@ -79,15 +68,15 @@ fn pending() -> &'static Mutex<HashSet<String>> {
 ///
 /// **建窗必须在非主线程**：`build()` 要等主线程把 WebView2 初始化完，而同步命令
 /// 自己占着主线程，一等就谁也动不了（`panel_service` 的注释记过这个坑）。
-/// 例外只有 `Kind::Bar`：它在 `setup` 里、主线程上建，见 `lib.rs`。
-pub fn acquire(app: &AppHandle, kind: Kind) -> Result<Taken, String> {
+///
+/// 返回值不区分"新建"与"复用"：调用方真正关心的是**页面挂没挂载**（那决定广播会不会丢），
+/// 而建窗返回时页面往往还在加载——用建窗与否去推页面状态会漏掉中间那一段
+/// （见 `panel_service::PanelState::page_ready`）。
+pub fn acquire(app: &AppHandle, kind: Kind) -> Result<WebviewWindow, String> {
     let label = kind.label();
 
     if let Some(window) = app.get_webview_window(&label) {
-        return Ok(Taken {
-            window,
-            fresh: false,
-        });
+        return Ok(window);
     }
 
     // 同一个位只允许一条线程建。别人在建就等它建完——等待发生在调用方线程上，
@@ -95,10 +84,7 @@ pub fn acquire(app: &AppHandle, kind: Kind) -> Result<Taken, String> {
     let started = Instant::now();
     loop {
         if let Some(window) = app.get_webview_window(&label) {
-            return Ok(Taken {
-                window,
-                fresh: false,
-            });
+            return Ok(window);
         }
 
         let mut guard = pending().lock().map_err(|_| "窗口池状态已损坏".to_string())?;
@@ -121,15 +107,9 @@ pub fn acquire(app: &AppHandle, kind: Kind) -> Result<Taken, String> {
     }
     let window = built?;
 
-    // 柱窗口没有关闭入口（不激活、不进任务栏），不需要"关掉 = 归还"。
-    if kind != Kind::Bar {
-        attach_close_as_release(&window);
-    }
+    attach_close_as_release(&window);
 
-    Ok(Taken {
-        window,
-        fresh: true,
-    })
+    Ok(window)
 }
 
 /// 归还一个窗口：藏起来，实例留在池里等下一次取用。
@@ -165,7 +145,7 @@ pub fn warm(app: AppHandle) {
     }
 }
 
-/// 这台机器上应有的全部窗口位。柱窗口不在里面：它在 `setup` 里最先建，不能等预热。
+/// 这台机器上应有的全部窗口位。柱体不在里面：它是原生窗口，不走池（ADR-018）。
 fn kinds(app: &AppHandle) -> Vec<Kind> {
     let mut kinds = vec![Kind::Panel];
     kinds.extend(
@@ -188,12 +168,6 @@ fn kinds(app: &AppHandle) -> Vec<Kind> {
 /// 池不认识"面板该多宽"，也不该认识。
 fn build(app: &AppHandle, kind: Kind) -> Result<WebviewWindow, String> {
     match kind {
-        Kind::Bar => {
-            let config = config_of(app, "bar")?;
-            WebviewWindowBuilder::from_config(app, &config)
-                .and_then(|builder| builder.build())
-                .map_err(|e| format!("创建柱窗口失败：{e}"))
-        }
         Kind::Panel => panel_service::build(app),
         Kind::Overlay => overlay_service::build(app),
         Kind::Tool(label) => tool_service::build(app, label),
@@ -203,7 +177,7 @@ fn build(app: &AppHandle, kind: Kind) -> Result<WebviewWindow, String> {
 
 /// 按 label 从 `tauri.conf.json` 取一份窗口配置。
 ///
-/// 只给"参数写在配置文件里"的窗口用（柱、覆盖层、遮屏）；面板与工具窗口的尺寸
+/// 只给"参数写在配置文件里"的窗口用（覆盖层、遮屏）；面板与工具窗口的尺寸
 /// 是代码里算的，见各自的 `build`。
 pub(crate) fn config_of(app: &AppHandle, label: &str) -> Result<WindowConfig, String> {
     app.config()
@@ -247,7 +221,6 @@ mod tests {
 
     #[test]
     fn labels_are_unique_per_kind() {
-        assert_eq!(Kind::Bar.label(), "bar");
         assert_eq!(Kind::Panel.label(), "panel");
         assert_eq!(Kind::Overlay.label(), "overlay");
         assert_eq!(Kind::Tool("tool-color").label(), "tool-color");

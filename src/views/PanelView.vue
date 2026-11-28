@@ -69,11 +69,12 @@ const timer = ref<TimerView | null>(null)
  * 模块顺序（ADR-002 §2.4）。初值就是声明序——「没存过顺序」与「按声明序」
  * 是同一个结果，所以读到空数组不必特殊对待。
  *
- * 它只决定两处：切换条与下面那个列表。**柱体不跟着重排**（柱按 `MODULES` 声明序）。
+ * 它只决定两处：切换条与下面那个列表。**柱体不跟着重排**——柱的排列由 Rust 的
+ * `bar::BAR_MODULES` 给出（ADR-018 §8），面板拖出来的顺序到不了那儿。
  */
 const declaredIds = MODULES.map((module) => module.id)
-/** 兜底柱（`pin: 'last'`）钉死末位：不可拖、不可被越过。 */
-const tailIds = MODULES.filter((module) => module.bar.pin === 'last').map((module) => module.id)
+/** 恒沉底的模块（`listLast`）钉死末位：不可拖、不可被越过。 */
+const tailIds = MODULES.filter((module) => module.listLast === true).map((module) => module.id)
 const moduleOrder = ref<string[]>(declaredIds)
 /** 落盘失败时留在页面上的一句话。auto-clear 会让用户错过它，所以一直留到下次拖动。 */
 const orderError = ref<string | null>(null)
@@ -108,9 +109,9 @@ const orderedModules = computed<ModuleEntry[]>(() => {
 /** 切换条 = 声明了 `tab` 的模块，按用户顺序；「我的」在模板里固定末尾。 */
 const tabModules = computed(() => orderedModules.value.filter((module) => module.tab))
 
-/** 可拖的范围：钉死末位的兜底柱不参与，落点也不能越过它。 */
+/** 可拖的范围：钉死末位的那几条不参与，落点也不能越过它。 */
 const sortableCount = computed(
-  () => orderedModules.value.filter((module) => module.bar.pin !== 'last').length,
+  () => orderedModules.value.filter((module) => module.listLast !== true).length,
 )
 
 /** 落点画在哪一行上方。原地不动（`to === from` 或紧接其后）不画线。 */
@@ -424,9 +425,9 @@ function openMine() {
   configValues.value = null
 }
 
-/** 兜底柱钉死末位（ADR-002 §2.4 约束表）。 */
+/** 恒沉底的模块钉死末位（ADR-002 §2.4 约束表）。 */
 function isPinned(module: ModuleEntry): boolean {
-  return module.bar.pin === 'last'
+  return module.listLast === true
 }
 
 /** 三道杠把手按下：开始一次拖动。 */
@@ -639,8 +640,8 @@ onMounted(async () => {
     }),
   )
 
-  // 窗口是这一次刚建出来时，那次点击的广播早于本窗口加载完成，所以还要主动取一次；
-  // 预热过的面板取到的是 null——切换走下面的 `panel:module` 监听。
+  // 页面挂载之前来的那次点击，广播早于本页订阅，所以还要主动取一次；
+  // 挂载之后再点就走下面那条 `panel:module` 监听。
   try {
     const requested = await takePanelRequest()
     if (requested !== null) openRun(requested)

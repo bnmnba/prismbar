@@ -1,5 +1,15 @@
 use crate::models::timer::{Phase, Status, TimerConfig, TimerState, TimerView, TodayRounds};
 use crate::services::clock_service::{local_date, Clock};
+use crate::services::settings_service::SettingsStore;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// 计时状态变了（用户操作、阶段切换）。面板与柱体都靠它刷新。
+pub const TIMER_STATE_CHANGED: &str = "timer:state-changed";
+/// 每秒一跳。只在跑的时候发（见 `scheduler_tick`）。
+pub const TIMER_TICK: &str = "timer:tick";
+/// 阶段切换。护眼提醒、面板的阶段字样都挂在这上面。
+pub const TIMER_PHASE_CHANGED: &str = "timer:phase-changed";
 
 /// 某个阶段该有多长（秒）。配置是唯一来源，这里只做一次映射。
 pub fn duration_of(config: &TimerConfig, phase: Phase) -> u32 {
@@ -47,6 +57,12 @@ impl TimerService {
 
     pub fn today(&self) -> TodayRounds {
         self.today.clone()
+    }
+
+    /// 这个服务认可的"现在几点"。柱体算计时柱与上柱进度时要用，且**必须**与 `view`
+    /// 用同一个时钟——否则同一帧里比例按进程锚点、时间戳按系统时钟（ADR-004 §5）。
+    pub fn now(&self) -> i64 {
+        self.clock.now()
     }
 
     /// 出口视图：派生状态与五个派生量在这里算完，前端只渲染（AGENTS 铁律 9）。
@@ -270,6 +286,73 @@ impl TimerService {
 /// `i64` 的秒数落到 `u32`：越界夹到两端，不截断。
 fn clamp_u32(seconds: i64) -> u32 {
     seconds.clamp(0, u32::MAX as i64) as u32
+}
+
+/// 一次操作的固定流程：读配置 → 改内存态 → 落盘 → 广播 → 返回视图。
+///
+/// 七个命令与柱体右键共用它——命令层只挑一个 `change`，不再各自拼一遍落盘与广播。
+///
+/// **锁的顺序不能反**：settings → timer → settings。第二次锁 settings 时 timer 已经放开，
+/// 所以两边都不会互相等（`scheduler_tick` 也走这个顺序）。
+pub fn apply<F>(app: &AppHandle, change: F) -> Result<TimerView, String>
+where
+    F: FnOnce(&mut TimerService, &TimerConfig),
+{
+    let settings = app.state::<Mutex<SettingsStore>>();
+    let config = {
+        let store = settings
+            .lock()
+            .map_err(|_| "配置状态已损坏".to_string())?;
+        store.timer_config()
+    };
+    let timer = app.state::<Mutex<TimerService>>();
+
+    let (view, state, today, phase_before, phase_after) = {
+        let mut service = timer.lock().map_err(|_| "计时状态已损坏".to_string())?;
+        let before = service.state().phase;
+        change(&mut service, &config);
+        let view = service.view(&config);
+        let after = service.state().phase;
+        (view, service.state(), service.today(), before, after)
+    };
+
+    persist(app, &state, &today)?;
+    app.emit(TIMER_STATE_CHANGED, &view)
+        .map_err(|e| format!("广播计时状态失败：{e}"))?;
+
+    if phase_before != phase_after {
+        app.emit(TIMER_PHASE_CHANGED, &view)
+            .map_err(|e| format!("广播阶段切换失败：{e}"))?;
+    }
+
+    Ok(view)
+}
+
+/// 落盘运行态与今日计数。只在这两者真的变了的时候由调用方触发，不做定时写盘。
+pub fn persist(app: &AppHandle, state: &TimerState, today: &TodayRounds) -> Result<(), String> {
+    let settings = app.state::<Mutex<SettingsStore>>();
+    let mut store = settings
+        .lock()
+        .map_err(|_| "配置状态已损坏".to_string())?;
+    store.set_timer_state(state)?;
+    store.set_today_rounds(today)
+}
+
+/// 柱体右键 = 计时的 `onToggle`：未开始就开跑，在跑就暂停，暂停就继续（ADR-003 §2.1）。
+///
+/// 与面板上那三个按钮走同一条 `apply`：状态改变后广播照发，面板开着也不会与柱体不同步。
+pub fn toggle(app: &AppHandle) -> Result<TimerView, String> {
+    let timer = app.state::<Mutex<TimerService>>();
+    let status = {
+        let service = timer.lock().map_err(|_| "计时状态已损坏".to_string())?;
+        service.state().status()
+    };
+
+    match status {
+        Status::Running => apply(app, |service, _| service.pause()),
+        Status::Paused => apply(app, |service, _| service.resume()),
+        Status::Idle => apply(app, |service, config| service.start(config)),
+    }
 }
 
 #[cfg(test)]

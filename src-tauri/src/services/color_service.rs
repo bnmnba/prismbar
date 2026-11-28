@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::services::window_service;
+use crate::services::{bar_window, window_service};
 
 /// 等窗口藏起来的上限：超过这么久还没藏完就不等了（记一行 error，照常抓）。
 ///
@@ -90,13 +90,10 @@ pub(crate) fn hide_overlays(app: &AppHandle) -> Hidden {
         tools: Vec::new(),
     };
 
-    if let Some(bar) = app.get_webview_window("bar") {
-        if window_service::is_visible(&bar) {
-            match window_service::hide_forced(&bar) {
-                Ok(()) => hidden.bar = true,
-                Err(error) => eprintln!("[prismbar] 藏起柱窗口失败：{error}"),
-            }
-        }
+    // 柱体是原生窗（ADR-018），没有 `WebviewWindow`：查询系统可见性、投一条消息让它自己藏
+    if bar_window::is_visible() {
+        bar_window::set_visible(false);
+        hidden.bar = true;
     }
 
     if let Some(panel) = app.get_webview_window("panel") {
@@ -139,10 +136,13 @@ impl Hidden {
         }
         labels.extend(self.tools.iter().copied());
 
-        labels.retain(|label| {
-            app.get_webview_window(label)
+        labels.retain(|label| match *label {
+            // 柱体不在 Tauri 的窗口表里，问系统
+            "bar" => bar_window::is_visible(),
+            _ => app
+                .get_webview_window(label)
                 .map(|window| window_service::is_visible(&window))
-                .unwrap_or(false)
+                .unwrap_or(false),
         });
         labels
     }
@@ -150,11 +150,7 @@ impl Hidden {
 
 pub(crate) fn restore_overlays(app: &AppHandle, hidden: &Hidden) {
     if hidden.bar {
-        if let Some(bar) = app.get_webview_window("bar") {
-            if let Err(error) = window_service::show_forced(&bar) {
-                eprintln!("[prismbar] 恢复柱窗口失败：{error}");
-            }
-        }
+        bar_window::set_visible(true);
     }
 
     if hidden.panel {

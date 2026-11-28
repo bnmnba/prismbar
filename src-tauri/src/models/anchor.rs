@@ -39,7 +39,7 @@ pub const MAX_LENGTH_RATIO: f64 = 0.9;
 /// 柱体永远贴边，松手就吸附（ADR-003 §2.7）。曾经有过一个 `inset` 字段支持「浮在屏幕中间」，
 /// 实机用下来是负体验：用户拖开只是想换个位置，不希望柱体停在半空中。
 ///
-/// 厚度是派生量（`Σ barWidth`，见 `models::layout`），**不在这里**：
+/// 厚度是派生量（`Σ barWidth`，见 `models::bar`），**不在这里**：
 /// 模块增删会让它变，落盘就会产生需要同步的第二份真相（ADR-011 §3）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,11 +148,13 @@ impl WindowAnchor {
             }
         };
 
-        // 让位只加长、不移动：竖向起点在下（底边外扩），横向起点在左（右边外扩）。
-        let (width, height) = if a.edge.is_vertical() {
-            (base_width, base_height + lead)
+        // 让位只加长、不移动：竖向起点在下（底边外扩），横向起点在左（左边外扩）。
+        // **外扩必须朝起点那一侧**：柱的绘制以起点端为原点（`bar_window::fill_span`），
+        // 窗口往反方向长的话，多出来的那一段会把整条柱推出去——两条边一套规则才对得上。
+        let (x, y, width, height) = if a.edge.is_vertical() {
+            (x, y, base_width, base_height + lead)
         } else {
-            (base_width + lead, base_height)
+            (x - lead, y, base_width + lead, base_height)
         };
 
         Rect {
@@ -228,6 +230,14 @@ impl WindowAnchor {
             ..base
         }
     }
+}
+
+/// vpx → 物理像素的换算系数：`k = uiScale × dpr`（ADR-011 §2.2）。
+///
+/// 放在模型层而不是某个 service：柱体、面板、工具窗都要用同一个式子，
+/// 谁都不能自己写一份"大概乘一下"。
+pub fn physical_factor(dpr: f64, ui_scale: f64) -> f64 {
+    dpr * ui_scale
 }
 
 /// vpx → 物理像素。取整后至少 1：0 像素的柱体在 0.6 uiScale 下会直接消失。
@@ -328,10 +338,10 @@ mod tests {
 
     #[test]
     fn lead_extends_window_toward_the_start_end_only() {
-        // 横向（贴底边）：起点在左，窗口往右长一段，柱的左上角不挪
+        // 横向（贴底边）：起点在左，窗口往左长一段，柱的右端与柱身都不挪
         let base = anchor(Edge::Bottom).rect(screen_1080p(), 1.0, T);
         let with_lead = anchor(Edge::Bottom).rect_with_lead(screen_1080p(), 1.0, T, 6.0);
-        assert_eq!(with_lead.x, base.x);
+        assert_eq!(with_lead.x, base.x - 6);
         assert_eq!(with_lead.width, base.width + 6);
         assert_eq!(with_lead.height, base.height);
 

@@ -21,7 +21,7 @@ export const reorderModules = (ids: string[]) => invoke<string[]>('module_reorde
  * 两边都要归一化：存档可能是上一个版本写的（模块删了、加了），
  * 而拖动只可能在完整清单上发生——所以这里是唯一的收口。
  *
- * `tail` 是钉死末位的那些（`bar.pin: 'last'` 的兜底柱）：它们在列表里不可拖、
+ * `tail` 是钉死末位的那些（`listLast` 的模块）：它们在列表里不可拖、
  * 不可被越过，落盘的那份也不该把它们放在中间。
  */
 export function normalizeOrder(order: string[], declared: string[], tail: string[] = []): string[] {

@@ -39,7 +39,7 @@ pub fn find(id: &str) -> Option<&'static ToolWindow> {
 /// 正常情况下窗口已由启动预热建好，这里只是从池里取；真正建窗那条路仍必须在
 /// 异步命令里走（`build()` 要等主线程把 WebView2 初始化完，见 `window_pool::acquire`）。
 pub fn ensure(app: &AppHandle, tool: &ToolWindow) -> Result<WebviewWindow, String> {
-    window_pool::acquire(app, Kind::Tool(tool.label)).map(|taken| taken.window)
+    window_pool::acquire(app, Kind::Tool(tool.label))
 }
 
 /// 建一个工具窗口（先不显示）。尺寸与标题留在这一张表里，池只负责调度。

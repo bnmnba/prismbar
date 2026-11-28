@@ -1,10 +1,25 @@
-use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::models::anchor::{Edge, Rect};
-use crate::services::window_pool::{self, Kind, Taken};
-use crate::services::{anchor_service, window_service};
+use crate::models::anchor::{physical_factor, Edge, Rect};
+use crate::services::settings_service::SettingsStore;
+use crate::services::window_pool::{self, Kind};
+use crate::services::{bar_service, bar_window, window_service};
+use std::sync::Mutex;
+
+/// 面板该打开哪个模块。面板页面加载完之前的广播会丢，所以先在状态里留一份，
+/// 由 `panel_request` 取走（ADR-006 §3）。
+pub const PANEL_MODULE: &str = "panel:module";
+
+/// 面板的待办请求。只在「页面还没挂载」那一段有意义。
+///
+/// `page_ready` 由 `take_request` 置位——它只在页面挂载时被调一次，所以这个标志
+/// 就是"广播还丢不丢"的唯一判据。不能拿"窗口是不是刚建的"来推：建窗返回时页面
+/// 往往还在加载，预热窗口刚建好那半秒里点一下照样会丢。
+#[derive(Default)]
+pub struct PanelState {
+    requested: Option<String>,
+    page_ready: bool,
+}
 
 /// 面板的逻辑尺寸（vpx）。
 ///
@@ -24,7 +39,7 @@ const PANEL_MAX_RATIO: f64 = 0.9;
 /// 柱体是图形，调小只是变成更细的线；面板是文字，0.6 时字号只剩 7.2 CSS px，没法读。
 /// 下限不另设常量，取 `uiScale.max(1.0)`——尺寸仍只有 `PANEL_W/H_VPX` 一个来源。
 fn panel_factor(dpr: f64, ui_scale: f64) -> f64 {
-    anchor_service::physical_factor(dpr, ui_scale.max(1.0))
+    physical_factor(dpr, ui_scale.max(1.0))
 }
 
 /// 已存在的面板窗口。预热之后它一直活着（藏着）；`None` 只出现在预热还没建到它时。
@@ -48,15 +63,64 @@ pub fn hide_if_open(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 左键柱体：面板没开就开并切到该模块，已开就收起（同一个入口，两种状态）。
+///
+/// 柱体是原生窗口（ADR-018），所以这条逻辑从命令层挪到这里——命令与柱体的点击
+/// 都调它，只有一处判定"这一下算开还是算收"。
+///
+/// **判定在"点击"这一刻**（按下后没移动就松开）。按下就收起会让一次普通拖动也把面板关掉，
+/// 且松手后那条点击又会把面板重新打开——用户看到的是"按下去关了、一松手又冒出来"。
+///
+/// 可能在后台线程被调用（柱体的窗口线程）：没有预热到位的首次建窗要等主线程把
+/// WebView2 初始化完，占用主线程会死锁（见 `window_pool::acquire`）。
+pub fn toggle(app: &AppHandle, module: Option<String>) -> Result<bool, String> {
+    if hide_if_open(app)? {
+        return Ok(false);
+    }
+
+    let window = ensure(app)?;
+
+    // 摆不到位不该挡住面板：柱体还没画过第一帧时算不出柱的矩形（只有启动那一瞬间）。
+    // 那时面板停在系统给的默认位置，下一次打开就正确——比"点了没反应"好。
+    if let Err(error) = place(app) {
+        eprintln!("[prismbar] 摆面板位置失败：{error}");
+    }
+
+    // 页面还没挂载过才需要补偿：那一刻它还没订阅事件，广播会丢。
+    // 挂载之后事件能立即收到——再写进去只会留下一个没人取的残值。
+    {
+        let state = app.state::<Mutex<PanelState>>();
+        let mut guard = state.lock().map_err(|_| "面板状态已损坏".to_string())?;
+        if !guard.page_ready {
+            guard.requested = module.clone();
+        }
+    }
+
+    window.show().map_err(|e| format!("显示面板失败：{e}"))?;
+    window_service::bring_to_front(&window)?;
+
+    // 页面已挂载时这条广播立即生效；还没挂载时由它挂载后自己 `panel_request` 取走
+    let _ = app.emit(PANEL_MODULE, module);
+
+    Ok(true)
+}
+
+/// 取走「打开时想切到哪个模块」，并把"页面已就绪"记下来。面板页面挂载时调一次。
+pub fn take_request(app: &AppHandle) -> Result<Option<String>, String> {
+    let state = app.state::<Mutex<PanelState>>();
+    let mut guard = state.lock().map_err(|_| "面板状态已损坏".to_string())?;
+
+    guard.page_ready = true;
+    Ok(guard.requested.take())
+}
+
 /// 取面板；没有就建一个（先不显示）。
 ///
-/// **必须在异步命令里调用**：`build()` 会等 WebView2 初始化完成，
+/// **必须在异步命令里调用**：真正要建窗时，`build()` 会等 WebView2 初始化完成，
 /// 而初始化要靠主线程的消息泵；同步命令本身就跑在主线程上，一等就谁也动不了。
 /// 首次实现踩过这个坑——窗口建出来一半、命令永不返回、面板既没定位也没显示。
-///
-/// `fresh` 表示这一次是刚建的：面板页面此刻还没订阅事件，调用方要留一份补偿数据
-/// （ADR-006 §3）。
-pub fn ensure(app: &AppHandle) -> Result<Taken, String> {
+/// 预热到位后这里只是查表，几十毫秒。
+pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
     window_pool::acquire(app, Kind::Panel)
 }
 
@@ -86,30 +150,37 @@ pub(crate) fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
 /// 把面板摆到柱体的内侧，并对齐到工作区里。
 ///
 /// 位置每次打开都重算：柱体可能刚被拖到别的边，尺寸也可能因柱数变化过。
-pub fn place(app: &AppHandle, edge: Edge, ui_scale: f64) -> Result<(), String> {
+pub fn place(app: &AppHandle) -> Result<(), String> {
     let panel = existing(app).ok_or_else(|| "面板窗口不存在".to_string())?;
 
-    place_window(&panel, app, edge, ui_scale, PANEL_W_VPX, PANEL_H_VPX)
+    place_window(&panel, app, PANEL_W_VPX, PANEL_H_VPX)
 }
 
 /// 把一个「贴着柱体的浮层窗口」摆到柱体内侧（面板与工具窗口共用这一条几何）。
 ///
 /// 变化的只有尺寸：面板 360×480，工具窗口各有自己的宽高。位置规则、夹取、间距
 /// 都只写在这里——加一个工具不该重新推一遍贴边方向。
+///
+/// 柱体是原生窗（ADR-018），所以柱的矩形来自 `bar_service::rect`——与柱窗口线程
+/// 自己重排时用的是同一个函数。
 pub fn place_window(
     window: &WebviewWindow,
     app: &AppHandle,
-    edge: Edge,
-    ui_scale: f64,
     width_vpx: f64,
     height_vpx: f64,
 ) -> Result<(), String> {
-    let bar = app
-        .get_webview_window("bar")
-        .ok_or_else(|| "柱窗口不存在".to_string())?;
+    let (edge, ui_scale) = {
+        let settings = app.state::<Mutex<SettingsStore>>();
+        let store = settings
+            .lock()
+            .map_err(|_| "配置状态已损坏".to_string())?;
+        (store.anchor().unwrap_or_default().edge, store.ui_scale())
+    };
 
-    let (screen, dpr) = anchor_service::monitor_rect(&bar)?;
-    let k = panel_factor(dpr, ui_scale);
+    let on_screen = bar_window::screen()?;
+    let bar = bar_service::rect(app)?;
+    let screen = on_screen.screen;
+    let k = panel_factor(on_screen.dpr, ui_scale);
 
     let max_width = (screen.width as f64 * PANEL_MAX_RATIO).round() as i32;
     let max_height = (screen.height as f64 * PANEL_MAX_RATIO).round() as i32;
@@ -117,15 +188,8 @@ pub fn place_window(
     let height = ((height_vpx * k).round() as i32).min(max_height).max(1);
     let gap = (PANEL_GAP_VPX * k).round() as i32;
 
-    let bar_pos = bar
-        .outer_position()
-        .map_err(|e| format!("读取柱窗口位置失败：{e}"))?;
-    let bar_size = bar
-        .outer_size()
-        .map_err(|e| format!("读取柱窗口尺寸失败：{e}"))?;
-
-    let (bx, by) = (bar_pos.x, bar_pos.y);
-    let (bw, bh) = (bar_size.width as i32, bar_size.height as i32);
+    let (bx, by) = (bar.x, bar.y);
+    let (bw, bh) = (bar.width, bar.height);
 
     // 浮层总是出现在柱体朝屏幕内侧的那一边，且与柱体顶端对齐
     let (raw_x, raw_y) = match edge {

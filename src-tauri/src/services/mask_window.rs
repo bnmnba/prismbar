@@ -78,7 +78,7 @@ fn existing(app: &AppHandle) -> Vec<WebviewWindow> {
 }
 
 fn ensure(app: &AppHandle, index: usize) -> Result<WebviewWindow, String> {
-    window_pool::acquire(app, Kind::Mask(index)).map(|taken| taken.window)
+    window_pool::acquire(app, Kind::Mask(index))
 }
 
 /// 建第 `index` 块屏的遮屏窗口（先不显示）。

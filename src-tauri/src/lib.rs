@@ -2,7 +2,6 @@ mod commands;
 mod models;
 mod services;
 
-use models::layout::BarLayout;
 use services::clock_service::Clock;
 use services::mask_service::MaskService;
 use services::overlay_service::OverlayService;
@@ -18,13 +17,6 @@ use tauri::Manager;
 /// 面板当前是否有焦点。用来区分「用户点到别处」和「刚显示出来还没拿到焦点」——
 /// 后者也会发一次 `Focused(false)`，据此收起会让面板一开就没。
 static PANEL_FOCUSED: AtomicBool = AtomicBool::new(false);
-
-/// 柱窗口的兜底显示延时（ADR-003 §2.6）。
-///
-/// 正常路径是前端第一次 `bar_set_layout` 就把它显示出来，实测在几百毫秒内；这条只在
-/// 前端没能上报时生效（WebView2 没起来、页面挂了）。取 2 秒：比冷启动实测的
-/// "窗口 1.6 秒建出、5.5 秒才显示"更早，又不至于抢在正常路径前面把薄柱闪出来。
-const FALLBACK_SHOW: Duration = Duration::from_secs(2);
 
 /// 再睡多久到下一个整秒（墙上时钟）。
 ///
@@ -99,16 +91,12 @@ pub fn run() {
                     if !PANEL_FOCUSED.load(Ordering::SeqCst) {
                         return;
                     }
-                    // 点到的是自己的柱体：这次失焦只是"开关面板"的第一步，收起交给
-                    // 那一次点击的 `panel_toggle`。不排除它的话，面板会在按下时被这里
-                    // 收起、松手后又被 toggle 判成"没开"重新打开。
-                    if let Some(bar) = window.app_handle().get_webview_window("bar") {
-                        if services::window_service::is_foreground_webview(&bar) {
-                            return;
-                        }
-                    }
                     // 前景仍是自己 → 这条失焦是排队延迟造成的假信号，不算数。
                     // 真点了别的应用时前景已经变了，才收起。
+                    //
+                    // 点柱体不会走到这里：柱窗是 `WS_EX_NOACTIVATE`（ADR-018 §5），
+                    // 点它不改变前台窗口，面板根本收不到失焦；那一下的开关由柱体
+                    // 自己的 `WM_LBUTTONUP` → `panel_service::toggle` 负责。
                     if services::window_service::is_foreground(window) {
                         return;
                     }
@@ -125,23 +113,25 @@ pub fn run() {
                 return Err("读不到配置目录，无法启动".into());
             };
             let store = SettingsStore::load(&dir);
-            let anchor = store.anchor().unwrap_or_default();
-            let ui_scale = store.ui_scale();
-            let layout = BarLayout::default();
-            let thickness = layout.thickness_vpx();
-            let lead = layout.lead_vpx();
             // 运行态从磁盘恢复：进程被杀、机器重启之后仍能接上（ADR-004 §9）。
             // 时钟先建：旧结构存档的换算要用同一个锚点算"现在"，不能各读一次系统时钟。
             let clock = Clock::new();
             let timer_state = store.timer_state(clock.now());
             let today = store.today_rounds();
             app.manage(Mutex::new(store));
-            app.manage(Mutex::new(layout));
-            app.manage(Mutex::new(commands::panel::PanelState::default()));
+            app.manage(Mutex::new(services::panel_service::PanelState::default()));
             app.manage(Mutex::new(MaskService::default()));
             app.manage(Mutex::new(OverlayService::default()));
             app.manage(Mutex::new(Pins::default()));
             app.manage(Mutex::new(TimerService::restore(timer_state, today, clock)));
+
+            // 柱体：**原生窗口**，自己一个线程、自己一套消息泵（ADR-018）。
+            //
+            // 建窗 1 ms，不需要预热、不需要"等前端第一次上报布局才显示"。顺序是
+            // 「先建窗（藏着）→ 算出首帧与矩形 → 显示」，所以露面的第一眼就是对的；
+            // 原先那两段式（等 `bar_set_layout` + 2 秒兜底）一起删掉了。
+            services::bar_window::spawn(app.handle().clone())?;
+            services::bar_service::refresh(app.handle());
 
             // 1Hz 计时推进（ADR-004 §8）。阻塞在 sleep 上，空闲时零 CPU；
             // 进程退出就结束，不需要额外的停止信号。遮屏的到期判定搭同一条时钟——
@@ -162,36 +152,6 @@ pub fn run() {
             // 截屏快捷键（Ctrl+Alt+S，ADR-015 §4）。注册失败只影响这一条捷径，
             // 截屏窗口会照实说"被占用"；截屏按钮本身照常可用。
             services::color_service::start_hotkey(app.handle().clone());
-
-            // 柱窗口由这里亲手建——走窗口池，与其他窗口同一个创建点。配置里所有窗口
-            // 都是 `create: false`。
-            //
-            // Tauri 会在调用 `setup` **之前**把 `create: true` 的窗口全部建好，而
-            // `app.manage()` 只能在这里做——那样柱窗的页面会先跑起来并开始调命令，
-            // 每一次启动读取都撞上 "state not managed"（2026-11-24 实测：四路读取全失败，
-            // 柱体退化成一条默认柱、计时柱干脆不出现）。顺序必须是「先 manage，后建窗」。
-            //
-            // 柱窗口是唯一在主线程上建的：它得赶在预热之前露面；这里已经握着 `App`，
-            // 不存在"等主线程消息泵"的问题。
-            let window = services::window_pool::acquire(
-                app.handle(),
-                services::window_pool::Kind::Bar,
-            )?
-            .window;
-
-            // 柱窗口在 tauri.conf.json 里是 visible=false：先按锚点定位，**先不显示**。
-            // 显示交给第一次 `bar_set_layout`——默认布局只有一条柱，按它 show 出来的
-            // 第一帧约 4px 厚，柱条的起止刻度就把它吃满，看着像"柱全没了"（ADR-003 §2.6）。
-            // 前端起不来时由 2 秒兜底显示收尾，柱体不会一直不出现。
-            services::anchor_service::apply(&window, &anchor, thickness, ui_scale, lead)?;
-            services::window_service::make_non_activating(&window)?;
-            // 截屏/取色要先把它藏起来：关掉淡出动画，藏完就是藏完了（ADR-015 §4）
-            if let Err(error) = services::window_service::disable_transitions(&window) {
-                eprintln!("[prismbar] {error}");
-            }
-            // 后台盯前台变化，被别的置顶窗口压住就把自己挪回去（ADR-003 §2.6）
-            services::window_service::keep_topmost(&window)?;
-            services::window_service::show_when_ready(window, FALLBACK_SHOW);
 
             // 其余窗口全部交给窗口池预热：面板、工具窗、覆盖层、遮屏（每屏一个）。
             // 不预热的话，第一次点柱体要现建一个 WebView2——这台机器上 4 秒级（TODO O）；
@@ -218,11 +178,6 @@ pub fn run() {
             commands::todo::todo_save,
             commands::clock::clock_get,
             commands::clock::clock_save,
-            commands::window::window_get_anchor,
-            commands::window::window_set_anchor,
-            commands::window::window_snap,
-            commands::window::window_pointer_down,
-            commands::bar::bar_set_layout,
             commands::ui::ui_get_metrics,
             commands::ui::ui_set_scale,
             commands::ui::ui_set_tick_width,

@@ -1,5 +1,6 @@
-pub mod anchor_service;
 pub mod autostart_service;
+pub mod bar_service;
+pub mod bar_window;
 pub mod clock_service;
 pub mod color_service;
 pub mod mask_service;

@@ -1,10 +1,8 @@
-use crate::commands::window::apply_with;
-use crate::models::anchor::WindowAnchor;
-use crate::services::panel_service;
+use crate::services::{bar_service, panel_service};
 use crate::services::settings_service::SettingsStore;
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 /// 界面度量变了（缩放、刻度宽度、兜底宽度）。柱窗口据此重算柱宽并重新上报布局。
 pub const UI_METRICS_CHANGED: &str = "ui:metrics-changed";
@@ -57,22 +55,18 @@ pub fn ui_set_scale(
     app: AppHandle,
     settings: State<'_, Mutex<SettingsStore>>,
 ) -> Result<UiMetrics, String> {
-    let (metrics, anchor, changed) = {
+    let (metrics, changed) = {
         let mut store = settings
             .lock()
             .map_err(|_| "配置状态已损坏".to_string())?;
         let before = store.ui_scale();
         let next = store.set_ui_scale(scale)?;
 
-        (
-            read(&store),
-            store.anchor().unwrap_or_default(),
-            (next - before).abs() > f64::EPSILON,
-        )
+        (read(&store), (next - before).abs() > f64::EPSILON)
     };
 
     if changed {
-        apply_scale(&app, &anchor)?;
+        apply_scale(&app)?;
         app.emit(UI_METRICS_CHANGED, metrics)
             .map_err(|e| format!("广播界面度量失败：{e}"))?;
     }
@@ -98,6 +92,7 @@ pub fn ui_set_tick_width(
     };
 
     if changed {
+        bar_service::refresh(&app);
         app.emit(UI_METRICS_CHANGED, metrics)
             .map_err(|e| format!("广播界面度量失败：{e}"))?;
     }
@@ -126,6 +121,8 @@ pub fn ui_set_guard_width(
     };
 
     if changed {
+        // 兜底柱宽度变了 → 柱数或厚度变了 → 窗口尺寸与像素都要重算
+        bar_service::refresh(&app);
         app.emit(UI_METRICS_CHANGED, metrics)
             .map_err(|e| format!("广播界面度量失败：{e}"))?;
     }
@@ -134,21 +131,16 @@ pub fn ui_set_guard_width(
 }
 
 /// 缩放变了之后重摆两个窗口：柱体按新 k 重算矩形，面板若已存在则重新贴到它内侧。
-fn apply_scale(app: &AppHandle, anchor: &WindowAnchor) -> Result<(), String> {
-    let bar = app
-        .get_webview_window("bar")
-        .ok_or_else(|| "柱窗口不存在".to_string())?;
-    apply_with(&bar, app, anchor)?;
+///
+/// 柱体是原生窗（ADR-018）：它自己的窗口线程按快照重排，这里只叫它一声，不碰它的矩形。
+/// 面板定位读的是**新设置算出来的**矩形（`bar_service::rect`），所以不必等窗口线程画完。
+fn apply_scale(app: &AppHandle) -> Result<(), String> {
+    bar_service::refresh(app);
 
     if let Some(panel) = panel_service::existing(app) {
-        let scale = app
-            .state::<Mutex<SettingsStore>>()
-            .lock()
-            .map_err(|_| "配置状态已损坏".to_string())?
-            .ui_scale();
         // 面板开着就跟着换尺寸与位置，但不要把焦点从用户手上抢走
         if crate::services::window_service::is_visible(&panel) {
-            panel_service::place(app, anchor.edge, scale)?;
+            panel_service::place(app)?;
         }
     }
 

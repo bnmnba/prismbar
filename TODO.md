@@ -9,14 +9,16 @@
 |---|---|
 | 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；遮屏（M4 的护眼提醒）已落地，**每块屏一个窗口**（见 Y）；**面板六页：番茄钟 / 待办 / 计时 / 计算器 / 工具箱 / 我的（ADR-013 / ADR-014 / ADR-015）**；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm check`、`cargo test`（**105 passed**）、零编译告警均通过；工具箱（取色 + 截屏 + 录屏占位）已落代码并实机自测（见 N）；柱体启动链路与面板首击已实机自测（见 O），exe 已按 `pnpm tauri build --no-bundle` 重建；实机探针脚本收进 `scripts/`（见 P） |
+| 校验 | `pnpm check`、`cargo test`（**124 passed**）、零编译告警均通过；工具箱（取色 + 截屏 + 录屏占位）已落代码并实机自测（见 N）；柱体启动链路与面板首击已实机自测（见 O），exe 已按 `pnpm tauri build --no-bundle` 重建；实机探针脚本收进 `scripts/`（见 P）；窗口池（见 AD）已落代码；**柱体改为原生窗口（见 AE）已落代码，等实机验观感与四边几何** |
 | 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发；压完之后放着不管，0.5 秒内应自己回到上面；开始菜单/通知中心展开时柱体没被兜底顶到其上方，若被顶上去就在 `is_covered` 里排除 shell 弹层）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起；**本轮三处（跑着改番茄钟时长后「已过」照常上涨、暂停再继续后总长不变；点最外那条柱回到上次那一页、点内容柱才切模块；正计时填上柱上限后能上柱、到上限柱体满格转红）**；**计算器页（键盘直接敲、`=` 之后按字符开新算式、`1/3` 的 `≈` 与 20 位说明、40 位以上结果在结果行里滚动而不是顶走按键、缩放下键位手感）** |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
-| 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。**只有这条命令会内嵌前端**：`cargo build --release` 打出来的 exe 缺 `custom-protocol`，会去加载 `localhost:1420`（见 O）。冷启动到柱窗可见实测 266 / 286 ms 是遮屏窗口还不存在时的数字；**2026-11-24 深夜复测 5–8 秒，其中 4–6 秒是 WebView2 建窗本身**。首次启动在 **exe 旁边**生成 `prismbar.json`（便携态，ADR-016）：拷 exe + 这个文件到别的机器就是整套配置 |
+| 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。**只有这条命令会内嵌前端**：`cargo build --release` 打出来的 exe 缺 `custom-protocol`，会去加载 `localhost:1420`（见 O）。冷启动到柱窗可见的旧实测是 266 / 286 ms（那时柱窗还是 WebView2，之后复测到 5–8 秒，其中 4–6 秒是建窗本身）；**柱体改成原生窗后（AE）这条账不再成立，等实机复测**。首次启动在 **exe 旁边**生成 `prismbar.json`（便携态，ADR-016）：拷 exe + 这个文件到别的机器就是整套配置 |
 
 ## 一之二、本轮交接（新会话先读这段）
 
-本轮两件事，均双绿、**尚未提交**：
+**最新一轮是 §AE（柱体改为原生窗口，ADR-018）**：双绿、尚未提交，等实机验观感与四边几何。下面 A / B 是更早两轮的内容，只作背景读。
+
+更早那轮两件事，均双绿、**尚未提交**：
 
 **A. 应用设置模块**
 
@@ -383,12 +385,47 @@
 - **已知取舍**：GDI 线稿**没有抗锯齿**（`Polyline`/`Rectangle` 都是硬边），小图标不如 CSS 画得圆润；文字用 `Microsoft YaHei UI` + ClearType，只在不透明底上可用；小选区（宽 < 90 px）按钮按 `width/3` 收窄，否则会画到窗口外面。
 - **要验（实机）**：① 首次显示闪不闪（`GetDC` 画在隐藏窗上，DWM 是否直接拿这个表面）；② 三个按钮的悬停/点击/Esc；③ 保存是否正常、提示是否出现；④ 拖动与跨屏（尤其 150% 缩放）；⑤ 图标与边框的观感能不能接受。
 
+**AD. 2026-11-28：窗口池——所有 WebView2 窗口只在预热时创建** —— **已落地，`cargo test` 107 绿，等实机验手感**
+
+起因是 O 里那条账：这台机器建一个 WebView2 窗口 4 秒级。面板、工具窗、覆盖层、每屏遮屏原先都是"第一次用到才建"，于是每一次首击都付这 4 秒，而第二次打开只要几十毫秒——因为窗口只是被 `hide()` 了。"首击慢、二击快"的差别不在加载，在**建不建窗**。
+
+- **新增 `services/window_pool.rs`**：唯一的创建点与归还点。`Kind` 五种（`Bar` / `Panel` / `Overlay` / `Tool(label)` / `Mask(index)`），`Kind::label()` 是池认位的键。
+- **`warm()`**：`setup` 末尾起一条 `window-warmer` 线程，柱窗已露面之后再等 1.5 秒，按「面板 → 工具窗 → 覆盖层 → 遮屏」顺序**串行**建满，每步隔 400 ms（同时建几个只会互相抢进程启动）。某一位失败只记一行，真正用到时 `acquire` 会补建。
+- **`acquire()`**：查表交付；没有才建。同一个 label 被两条线程同时要时，用 `pending` 集合 + 48 ms 轮询让后来者等（上限 20 秒），不重复建。**不返回"是否新建"**：调用方真正关心的是页面挂没挂载，而建窗返回时页面往往还在加载——拿这个推页面状态会漏掉中间那一段。
+- **`release()`**：只 `hide()`。Tauri 里一个 label 只有一个窗口，藏起来它自己就是那个空位——**不存在"再造一个补上"**，补位补的是"还没建的位"，由 `warm` 负责。
+- **自动归还**：`attach_close_as_release` 把 `CloseRequested` 一律 `prevent_close()` + `hide()`。`×`、Alt+F4、系统菜单的关闭都走这一条；`tool_close`、面板失焦、遮屏收起本来就只 hide，等价于已经归还。柱窗不接（它没有关闭入口）。
+- **各 service 只剩 `build()`**：`panel_service::build` / `tool_service::build` / `overlay_service::build` / `mask_window::build` 保留自己的窗口参数，池只调度、不认尺寸。遮屏的"建好先按这块屏摆一次"也还在 `mask_window::build` 里。
+- **柱窗也走池**：`lib.rs` 用 `acquire(Kind::Bar)` 替代原来的 `window_config` + `from_config`，`window_config` 已删。柱窗仍在主线程、`manage` 之后建——那条顺序约束（O ①）没变。
+- **`panel_request` 的判据换成"页面已就绪"**：`PanelState` 加 `page_ready`，由 `panel_request`（页面挂载时调一次）置位；只有它还 false 时才写补偿值。原先按"窗口是不是刚建的"判断会漏掉一个窗口：建窗返回时页面还在加载，预热刚建好那半秒里点一下，模块名照样丢。挂载之后事件能立即收到，再写只会留一个没人取的残值（ADR-006 已同步）。
+- **删掉 `mask_window::prewarm`**：它原来自己按屏数建一遍，与 `warm` 重复；现在遮屏由 `Kind::Mask(i)` 统一预热。
+- **代价（明账）**：常驻 6 个 WebView2（柱 + 面板 + 取色 + 覆盖层 + 每屏一个遮屏），每个都是独立 renderer 进程。空转很便宜——遮屏页 `view === null` 时不起节拍器、覆盖层只挂三个监听、工具窗只做一次度量——但内存是实打实的。窗口多的机器（3 屏 = 8 个）要盯一眼任务管理器。
+- **要验（实机）**：① 冷启动到柱窗可见的时间没被预热拖长（预热在柱窗露面之后才开始，1.5 秒延时是留给首帧的）；② 第一次点柱体、第一次开取色、第一次取色/框选、第一次遮屏，都应"立刻出来"；③ 隐藏窗口的常驻内存与 CPU（任务管理器看 `msedgewebview2.exe` 进程数与总占用）；④ 面板连点两次（开/收）不闪、不重建；⑤ Alt+F4 关面板/工具窗后能再打开且状态还在。
+
+**AE. 2026-11-28：柱体改为原生窗口（ADR-018）** —— **已落地，`cargo test` 124 绿、`pnpm check` 绿、零告警，等实机验观感**
+
+AD 之后启动路径上只剩一个"用户看得见的等待"：柱窗自己要等 WebView2 起来（4–6 秒）。柱体只需要画矩形、三角与断口，没有文字、没有输入法、没有滚动——它是这套应用里最该走原生的一条。
+
+- **新增 `services/bar_window.rs`**：`CreateWindowExW(WS_POPUP, WS_EX_TOPMOST|TOOLWINDOW|NOACTIVATE)` + 一个专属线程跑消息泵，GDI 双缓冲（`CreateCompatibleDC` → `BitBlt`）。建窗 1 ms，首帧在同一毫秒里；**先画进窗口表面再 `ShowWindow(SW_SHOWNOACTIVATE)`**，不闪。
+- **新增 `services/bar_service.rs`**：柱的输入（`BarFrame`）在这里算——设置（柱宽、刻度宽、缩放）+ 计时视图 + 计时板 → `Vec<BarColumn>` + 让位。`refresh(app)` 是唯一入口，任何会改外观的地方调一次；**拉，不推**。
+- **新增 `models/bar.rs`**：`Tone` / `BarColumn` / `BAR_MODULES` / `step_fill`（1% 台阶向上取整，与前端同一条规则）/ `columns()` / `normalize()` / `lead_vpx()`。柱的声明从 `demoModules.ts` 搬过来——柱是 Rust 画的，柱有几条、多宽、数据从哪来只有 Rust 需要。
+- **窗口不透明**：`WS_POPUP`、无 `WS_EX_LAYERED`。整窗用轨道色铺满（`--track-solid` `#1a1c20`），起点标记 = `max(tickWidth, 0.866 × 柱厚)` 且**恒留**——三角出现与消失都不动柱。原先"起点段透明 + 内侧一条实心刻度"的写法取消。
+- **几何只有一处算**：`bar_service::rect_of(frame, screen, k, anchor)`。柱窗线程用它重排自己，**面板与工具窗的贴边也用它**——两处各算一套的话，改完缩放后面板会浮在空中。
+  - 顺手修掉一个横向的偏差：`rect_with_lead` 原先在上/下边是往**右**加长，而柱的绘制以起点端为原点，等于把柱推出让位那几像素（竖向从底边量起，恰好没露出来）。现在四条边同一条规则：外扩一律朝起点那一侧。
+- **输入**：左键 = 开/收面板（`panel_service::toggle`，按下后位移 < 3 px 才算点击）；右键 = 计时 `onToggle`（`timer_service::toggle`）；拖动 = `SetCapture` + 光标位移搬窗口，松手吸附并落盘（`SettingsStore::set_anchor` → `refresh`）。`WS_EX_NOACTIVATE` 直接保证"点它不抢前台"，`make_non_activating` / `bar_wndproc` 那套替换窗口过程的写法删掉。
+- **刷新**：`WM_APP+1` 一条消息；窗口线程重算矩形、按**指纹**（边 + 刻度宽 + 缩放 + 每条柱的 `module/width/fill/tone/startable/strips`）决定要不要重画。25 分钟的番茄 14 秒指纹不变，那 14 次刷新只做一次比对。
+- **删掉的东西**（前端整整一层）：`BarView.vue`、`BarRail.vue`、`barSpec.ts`、`types/bar.ts`、`types/anchor.ts`、`types/layout.ts`、`windowService.ts`；命令 `bar_set_layout` / `window_get_anchor` / `window_set_anchor` / `window_snap` / `window_pointer_down`；`commands/window.rs`、`commands/bar.rs`、`services/anchor_service.rs`、`models/layout.rs`（`BarLayout` 只剩被写没有读）；`demoModules.ts` 的 `bar` / `spec` / `buildColumns` / `runtimeSpec`，`bar.pin: 'last'` 换成 `listLast`（只剩"面板列表钉末位"一个用途）。
+- **`tauri.conf.json` 里 `bar` 那条窗口声明删除**：原生窗不走 Tauri 的窗口配置。
+- **窗口池的 `Kind::Bar` 删除**，`WARM_DELAY` 从 1500 ms 降到 300 ms（不再是"等 WebView2 露面"，只是别在启动那一下抢 CPU）。
+- **代价（明账）**：柱体不再有 CSS——颜色在 `bar_window.rs` 里落了一份常数（`TRACK` / `FOCUS` / …），改色要两处一起改（tokens.css 是文档与来源，原生窗读不到 CSS 变量）。装饰层 `edge-strip` 的半透明白改成按底色预混成不透明值。
+- **要验（实机）**：① 冷启动到柱体可见（预期 ≤ 200 ms）；② 四条边各看一遍，三角出现/消失时柱体**不位移**（尺子量：柱厚 3 vpx、`uiScale` 1 时起点标记 3 px）；③ `tickWidth` 2/4/6 × `uiScale` 0.6/1/1.8 × 150% DPI；④ 左键开/收、右键开跑/暂停/继续、拖动吸附、跨屏拖动；⑤ 悬停变亮、移开复原；⑥ 面板开着时点柱体不闪不重开；⑦ 任务管理器里**不再有柱窗的 WebView2 进程**，1Hz 空转 CPU 低于旧版（旧版透明窗每帧重合成，约 5%）。
+
+
 ## 三、已知偏差与硬限制
 
 | 项 | 现状 | 说明 |
 |---|---|---|
 | 拖动激活 | 拖动与几何变更都用 `SetWindowPos(SWP_NOACTIVATE)` | 换回 Tauri 的 `set_position` 会把焦点抢走 |
-| 两处 3px 阈值 | 前端判点击、Rust 判是否搬窗口 | 同一口径写了两遍，改阈值时两处一起改 |
+| 3px 阈值只有一处 | `bar_window::DRAG_THRESHOLD_SQ`（3 px 见方） | 柱体是原生窗后，判点击与判搬窗口都在那一个 `WM_LBUTTONUP` 里 |
 | 模块注册表 | `demoModules.ts` 五个模块（`timer` / `todo` / `clock` / `calc` / `prefs`） | 没有插件与清单：加功能就在 `MODULES` 里加一条（ADR-002）；不是每个模块都有柱 |
 | 「我的」可排序 | 拖三道杠把手，存 `modules.order` | 只影响切换条与列表；柱按声明序，两者解耦（ADR-002 §2.4） |
 | 没有设置页的行整行不可点 | `disabled` | 与 ADR-002 §2.4 一致：没有设置页就没有 `›` |
@@ -398,7 +435,7 @@
 | 面板不随缩放缩小 | `k_panel = max(uiScale, 1) × dpr` | 设计如此：面板是文字，0.6 时字号只剩 7.2 CSS px |
 | 覆盖层窗口只按一个 DPI 渲染 | `scale_factor()` 读的是窗口当前所在那块屏 | 取色与框选的坐标不来自 DOM，只有 1px 边框粗细会差一点（ADR-017 §3）；遮屏不受影响——它每块屏一个窗口（§3.1） |
 | 遮屏期间按 `Ctrl+Alt+S` 会把遮屏截进图里 | `color_service::screenshot` 只藏柱体 / 面板 / 工具窗，不判遮屏 | ADR-017 §5.3 写的是"遮屏期间不截图"，快捷键这条路还没拦。拦法：`screenshot` 开头判 `overlay_service::state(app) == Some(Mode::Mask)` 直接返回 `Err("正在遮屏")`。**本轮没改**（与本轮无关，等确认要不要拦） |
-| hover 提亮 | `.column:hover { filter: brightness(1.2) }` | 柱窗口不被激活时 Chromium 的 hover 更新不可靠，需真实鼠标确认；无效就改"常亮 + 点击闪一下" |
+| hover 提亮 | `bar_window::tone_color` 按 1.2 乘每个通道 | 原先靠 CSS `filter: brightness(1.2)`；原生窗里自己算，等价 |
 | `settings_get` / `settings_set` 未实现 | 通用键值命令还是空 | 现有设置都走专用命令（`ui_*` / `app_*` / `timer_*`），等 SQLite 落地再统一 |
 | 没有 Session 记录 | `currentSessionId` 恒为 null，不进 `focus_sessions` | 统计（M6）与"每轮都留痕"都要它；SQLite 三表落地时补 |
 | `timer:completed` 事件暂不发 | 阶段切换只发 state-changed + phase-changed | 它属于统计口径（M6），那时与 `focus_sessions` 一起接 |

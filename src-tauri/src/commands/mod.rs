@@ -1,4 +1,3 @@
-pub mod bar;
 pub mod clock;
 pub mod color;
 pub mod mask;
@@ -11,4 +10,3 @@ pub mod timer;
 pub mod todo;
 pub mod tool;
 pub mod ui;
-pub mod window;

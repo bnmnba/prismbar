@@ -1,4 +1,3 @@
-use crate::commands::window::geometry;
 use crate::services::{panel_service, tool_service, window_pool, window_service};
 use tauri::{AppHandle, WebviewWindow};
 
@@ -9,15 +8,12 @@ pub async fn tool_open(id: String, app: AppHandle) -> Result<(), String> {
     let tool = tool_service::find(&id).ok_or_else(|| format!("没有这个工具：{id}"))?;
     let window = tool_service::ensure(&app, tool)?;
 
-    let geometry = geometry(&app)?;
-    panel_service::place_window(
-        &window,
-        &app,
-        geometry.anchor.edge,
-        geometry.ui_scale,
-        tool.width_vpx,
-        tool.height_vpx,
-    )?;
+    // 贴哪条边、缩放多大、柱在哪——全部由 `place_window` 自己读（与面板同一条几何）。
+    // 摆不到位只记一行：工具窗照常打开，只是位置可能落在默认处
+    if let Err(error) = panel_service::place_window(&window, &app, tool.width_vpx, tool.height_vpx)
+    {
+        eprintln!("[prismbar] 摆工具窗口位置失败：{error}");
+    }
 
     window
         .show()

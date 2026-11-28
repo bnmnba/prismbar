@@ -1,4 +1,3 @@
-import type { BarColumn, BarSpec } from '../../types/bar'
 import {
   GUARD_WIDTH_MAX,
   GUARD_WIDTH_MIN,
@@ -9,8 +8,7 @@ import {
   UI_SCALE_STEP,
 } from '../../services/uiService'
 import { getTimerConfig, updateTimerConfig } from '../../services/timerService'
-import type { ConfigValues, TimerView } from '../../services/timerService'
-import { clampColumns, idleSpec } from './barSpec'
+import type { ConfigValues } from '../../services/timerService'
 
 /**
  * 应用设置：唯一由模块系统承载壳自身的模块（ADR-002 §2.5）。
@@ -69,16 +67,14 @@ export interface ModuleEntry {
   /** 面板列表里的一行说明。**不写具体分钟数**——那些值用户能改，写死就会自相矛盾 */
   summary: string
   /**
-   * 柱的声明：`renders` 有没有柱；`pin: 'last'` 表示生效位置永远沉底；
-   * `source` 说明运行时数据从哪来——宿主只认这个类型，不认模块 id（铁律 17）。
+   * 在「我的」列表里钉死末位：不可拖、不可被越过（ADR-002 §2.4 约束表）。
    *
-   * `source: 'clock'` 的柱**可能不存在**：计时要有一条条目被选为「上柱」才有比例可画，
-   * 没有那条柱时 `buildColumns` 直接不产出它（ADR-013 §3）。
+   * **柱体不读它**：柱有哪些、多宽、什么顺序，全由 Rust 的 `bar::BAR_MODULES` 决定
+   * （ADR-018 §8）。这一位只剩"面板列表怎么排"这一个用途。
    */
-  bar: { renders: boolean; width: number; pin: 'last' | null; source: 'timer' | 'clock' | 'static' }
+  listLast?: boolean
   /** 切换条上有没有入口。`false` 要求同时没有运行页 */
   tab: boolean
-  spec: BarSpec
   /**
    * 运行页；`null` = 模块没有运行页，点击柱条落到设置页。
    *
@@ -92,9 +88,9 @@ export interface ModuleEntry {
 /**
  * 内置模块注册表（ADR-002）。加功能 = 在这里加一条。
  *
- * **这里的顺序是柱的排列顺序**（由屏幕内侧向屏幕边缘），也是切换条与「我的」列表
- * 在用户没排过序时的初始顺序。用户拖出来的顺序只覆盖后两处，柱体恒按声明序
- * （ADR-002 §2.4）——两者解耦是刻意的：把某模块拖到第五位不该让它的柱消失。
+ * **这里的顺序是面板的两处顺序**：切换条与「我的」列表在用户没排过序时的初始顺序。
+ * 柱体的排列**不在这里**——它由 Rust 的 `bar::BAR_MODULES` 给出（ADR-018 §8），
+ * 两边只共享"哪些模块有柱"这一件事，且那几位的**相对顺序必须一致**。
  *
  * **不是每个模块都有柱**：待办、计算器、工具箱都没有柱——它们没有"比例"，
  * 而柱体只表达比例（ADR-013 §2、ADR-014 §2、ADR-015 §2）。
@@ -105,18 +101,7 @@ export const MODULES: ModuleEntry[] = [
     id: 'timer',
     name: '番茄钟',
     summary: '专注、短休、长休三段循环；护眼提醒按番茄钟的节奏触发',
-    bar: { renders: true, width: 3, pin: null, source: 'timer' },
     tab: true,
-    // 静态部分：颜色与图层。进度 / 阶段 / 暂停由 `bar.source: 'timer'` 在运行时覆盖
-    spec: {
-      version: 2,
-      module: 'timer',
-      fill: { value: 0, color: 'phase' },
-      layers: [],
-      phase: 'focus',
-      paused: false,
-      revision: 0,
-    },
     runPage: { kind: 'timer' },
     settingsPage: {
       items: [
@@ -165,10 +150,7 @@ export const MODULES: ModuleEntry[] = [
     id: 'todo',
     name: '待办',
     summary: '顺序就是优先级；完成的挪进历史，随时能恢复',
-    // 不占柱：待办没有"已过占比"这种量，柱体画不出它（ADR-013 §2）。宽度因此用不到
-    bar: { renders: false, width: 3, pin: null, source: 'static' },
     tab: true,
-    spec: idleSpec('todo'),
     runPage: { kind: 'todo' },
     // 待办只有"用"没有"配"：没有可调的参数，就不给设置页
     settingsPage: null,
@@ -177,18 +159,7 @@ export const MODULES: ModuleEntry[] = [
     id: 'clock',
     name: '计时',
     summary: '一件事一个周期；周期留空就是没有终点，不能上柱',
-    bar: { renders: true, width: 3, pin: null, source: 'clock' },
     tab: true,
-    // 静态部分只有形状与色源；填充比例与 revision 由 `bar.source: 'clock'` 在运行时给
-    spec: {
-      version: 2,
-      module: 'clock',
-      fill: { value: 0, color: 'deadline' },
-      layers: [],
-      phase: 'focus',
-      paused: false,
-      revision: 0,
-    },
     runPage: { kind: 'clock' },
     settingsPage: null,
   },
@@ -196,10 +167,7 @@ export const MODULES: ModuleEntry[] = [
     id: 'calc',
     name: '计算器',
     summary: '任意精度的加减乘除与嵌套括号；除不尽的会标明是四舍五入',
-    // 不占柱：柱体只表达一个比例，计算器没有"进度"可画（ADR-014 §2）
-    bar: { renders: false, width: 3, pin: null, source: 'static' },
     tab: true,
-    spec: idleSpec('calc'),
     runPage: { kind: 'calc' },
     // 没有可配的参数：保留位数是固定的（ADR-014 §3），也没有要存的草稿
     settingsPage: null,
@@ -208,10 +176,7 @@ export const MODULES: ModuleEntry[] = [
     id: 'tools',
     name: '工具箱',
     summary: '取色、截屏各开一个窗口；工具多了也放得下，不占柱',
-    // 不占柱：工具没有比例可画，与待办、计算器同一条理由（ADR-015 §2）
-    bar: { renders: false, width: 3, pin: null, source: 'static' },
     tab: true,
-    spec: idleSpec('tools'),
     runPage: { kind: 'tools' },
     // 工具没有可配的参数：色卡是固定的，截屏的去向也是固定的
     settingsPage: null,
@@ -220,10 +185,9 @@ export const MODULES: ModuleEntry[] = [
     id: PREFS_MODULE_ID,
     name: '应用设置',
     summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
-    // 宽度由 `bar.guardWidth` 决定，这里只是还没有度量值时的初值
-    bar: { renders: true, width: 2, pin: 'last', source: 'static' },
+    // 列表里恒沉底：它是壳自己的设置，不该被拖到功能模块中间
+    listLast: true,
     tab: false,
-    spec: idleSpec(PREFS_MODULE_ID),
     // 没有运行页：点那条柱只是打开面板（停在上次的页面），本页从「我的」进（ADR-002 §2.3）
     runPage: null,
     settingsPage: {
@@ -273,89 +237,3 @@ export const MODULES: ModuleEntry[] = [
  * （ADR-002 §2.3 规则 1）；这里留的是"从没排过序"时的形状，也是新模块的落点。
  */
 export const TAB_MODULES: ModuleEntry[] = MODULES.filter((module) => module.tab)
-
-/**
- * 柱体要用的计时数据：一条上柱条目 + 它此刻的已过占比。
- *
- * `null` 表示**没有任何条目上柱**——那时计时那条柱根本不存在，
- * 而不是一条空柱（ADR-013 §3）。
- */
-export interface ClockBar {
-  fill: number
-  /** 已过目标时刻：柱体满格并转红（ADR-013 §3.5） */
-  overdue: boolean
-  /** 单调递增，用来让 spec 变化可被识别；取当前秒 */
-  revision: number
-}
-
-/**
- * 由模块顺序 + 兜底柱宽度拼出柱布局。
- *
- * 顺序 = 面板里的顺序；`bar.pin: "last"` 的模块沉到最外。
- * 兜底柱的宽度是它自己的设置项，**与起止刻度宽度无关**（ADR-003 §2.4.2）。
- */
-export function buildColumns(
-  modules: ModuleEntry[],
-  guardWidth: number,
-  timer: TimerView | null = null,
-  clock: ClockBar | null = null,
-): BarColumn[] {
-  const content: BarColumn[] = []
-
-  for (const module of modules) {
-    if (!module.bar.renders || module.bar.pin === 'last') continue
-    const spec = runtimeSpec(module, timer, clock)
-    // `null` = 这条柱此刻不该存在（计时没有上柱条目），不是"spec 还没准备好"
-    if (spec === null) continue
-    content.push({ width: module.bar.width, spec })
-  }
-
-  const pinned = modules
-    .filter((module) => module.bar.renders && module.bar.pin === 'last')
-    .map((module) => ({ width: guardWidth, spec: idleSpec(module.id) }))
-
-  return clampColumns([...content, ...pinned])
-}
-
-/**
- * 柱的 spec = 模块声明的静态部分（颜色、图层）+ 运行时数据（进度、阶段、暂停）。
- *
- * `bar.source` 说明这条柱的数据从哪来：宿主只认这个类型，**不认模块 id**
- * （AGENTS 铁律 17）。`source: 'static'` 的柱用模块自己声明的那份 spec
- * （比如兜底柱恒满格）；`source: 'clock'` 在没有上柱条目时返回 `null`。
- */
-function runtimeSpec(
-  module: ModuleEntry,
-  timer: TimerView | null,
-  clock: ClockBar | null,
-): BarSpec | null {
-  if (module.bar.source === 'timer') {
-    if (timer === null) return module.spec
-
-    return {
-      ...module.spec,
-      fill: { value: timer.fill, color: 'phase' },
-      phase: timer.phase,
-      paused: timer.status === 'paused',
-      // 未开始与暂停都不在跑，按一下就接着走：起点刻度画成三角（ADR-003 §2.2）
-      startable: timer.status !== 'running',
-      revision: timer.elapsedSeconds,
-    }
-  }
-
-  if (module.bar.source === 'clock') {
-    if (clock === null) return null
-
-    return {
-      ...module.spec,
-      // 超限换红；没超限仍是计时柱自己的蓝（ADR-013 §3.5）
-      fill: { value: clock.fill, color: clock.overdue ? 'overdue' : 'deadline' },
-      // 计时没有阶段：`phase` 保留字段形状，颜色由 `fill.color` 决定
-      phase: 'focus',
-      paused: false,
-      revision: clock.revision,
-    }
-  }
-
-  return module.spec
-}

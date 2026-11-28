@@ -30,7 +30,7 @@ export const TICK_WIDTH_MAX = 6
 
 /**
  * 兜底柱宽度。**下限 0**：0 = 这条边不需要补偿，那条柱不画（ADR-003 §2.4.2）。
- * 不是"0 像素宽的柱"——`buildColumns` 会直接把它滤掉，否则会留下一个占位却点不到的 DOM 节点。
+ * 不是"0 像素宽的柱"——`bar::columns` 会直接不产出它，否则厚度会算成 0、整条入口消失。
  */
 export const GUARD_WIDTH_MIN = 0
 export const GUARD_WIDTH_MAX = 12

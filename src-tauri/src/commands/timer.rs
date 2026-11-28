@@ -1,85 +1,51 @@
-use crate::models::timer::{Phase, Status, TimerConfig, TimerState, TimerView, TodayRounds};
+use crate::models::timer::{Phase, Status, TimerConfig, TimerView};
 use crate::services::settings_service::SettingsStore;
-use crate::services::timer_service::TimerService;
+use crate::services::timer_service::{self, TimerService};
+use crate::services::{bar_service, mask_service};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-pub const TIMER_STATE_CHANGED: &str = "timer:state-changed";
-pub const TIMER_TICK: &str = "timer:tick";
-pub const TIMER_PHASE_CHANGED: &str = "timer:phase-changed";
+pub use crate::services::timer_service::{TIMER_PHASE_CHANGED, TIMER_STATE_CHANGED, TIMER_TICK};
 
-/// 读当前状态。面板打开、前端挂载时调一次——事件丢了也能靠它复原（ADR-006 §4）。
+/// 读当前状态。面板打开时调一次——事件丢了也能靠它复原（ADR-006 §4）。
 #[tauri::command]
-pub fn timer_get_state(
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    let config = read_config(&settings)?;
-    let service = timer
-        .lock()
-        .map_err(|_| "计时状态已损坏".to_string())?;
+pub fn timer_get_state(app: AppHandle) -> Result<TimerView, String> {
+    read_view(&app)
+}
 
-    Ok(service.view(&config))
+/// 七个变更命令都走 `timer_service::apply`，再补一次柱体重画。
+///
+/// 柱体是原生窗口（ADR-018），它听不懂 `timer:state-changed`；状态变了要有人告诉它
+/// "按新状态重画"。这一句放在命令层而不是 `apply` 里：`apply` 属于计时服务，
+/// 不该知道柱体长什么样。
+#[tauri::command]
+pub fn timer_start(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, config| service.start(config))
 }
 
 #[tauri::command]
-pub fn timer_start(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, config| {
-        service.start(config)
-    })
+pub fn timer_pause(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, _| service.pause())
 }
 
 #[tauri::command]
-pub fn timer_pause(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, _| service.pause())
+pub fn timer_resume(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, _| service.resume())
 }
 
 #[tauri::command]
-pub fn timer_resume(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, _| service.resume())
+pub fn timer_stop(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, config| service.stop(config))
 }
 
 #[tauri::command]
-pub fn timer_stop(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, config| {
-        service.stop(config)
-    })
+pub fn timer_skip(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, config| service.skip(config))
 }
 
 #[tauri::command]
-pub fn timer_skip(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, config| {
-        service.skip(config)
-    })
-}
-
-#[tauri::command]
-pub fn timer_reset(
-    app: AppHandle,
-    timer: State<'_, Mutex<TimerService>>,
-    settings: State<'_, Mutex<SettingsStore>>,
-) -> Result<TimerView, String> {
-    apply(&app, &timer, &settings, |service, _| service.reset())
+pub fn timer_reset(app: AppHandle) -> Result<TimerView, String> {
+    change(&app, |service, _| service.reset())
 }
 
 /// 读整份计时配置。返回值已夹取到范围、秒也已对齐到整分钟（ADR-004 §4）。
@@ -112,50 +78,28 @@ fn read_config(settings: &State<'_, Mutex<SettingsStore>>) -> Result<TimerConfig
     Ok(store.timer_config())
 }
 
-/// 一次操作的固定流程：读配置 → 改内存态 → 落盘 → 广播 → 返回视图。
-///
-/// **锁的顺序不能反**：settings → timer → settings。第二次锁 settings 时 timer 已经放开，
-/// 所以两边都不会互相等（`scheduler_tick` 也走这个顺序）。
-fn apply<F>(
-    app: &AppHandle,
-    timer: &State<'_, Mutex<TimerService>>,
-    settings: &State<'_, Mutex<SettingsStore>>,
-    change: F,
-) -> Result<TimerView, String>
+fn read_view(app: &AppHandle) -> Result<TimerView, String> {
+    let settings = app.state::<Mutex<SettingsStore>>();
+    let config = {
+        let store = settings
+            .lock()
+            .map_err(|_| "配置状态已损坏".to_string())?;
+        store.timer_config()
+    };
+    // `State` 要先绑到变量上：`app.state().lock()` 的守卫会借用临时值（E0716）
+    let timer = app.state::<Mutex<TimerService>>();
+    let service = timer.lock().map_err(|_| "计时状态已损坏".to_string())?;
+
+    Ok(service.view(&config))
+}
+
+fn change<F>(app: &AppHandle, apply: F) -> Result<TimerView, String>
 where
     F: FnOnce(&mut TimerService, &TimerConfig),
 {
-    let config = read_config(settings)?;
-
-    let (view, state, today, phase_before, phase_after) = {
-        let mut service = timer.lock().map_err(|_| "计时状态已损坏".to_string())?;
-        let before = service.state().phase;
-        change(&mut service, &config);
-        let view = service.view(&config);
-        let after = service.state().phase;
-        (view, service.state(), service.today(), before, after)
-    };
-
-    persist(app, &state, &today)?;
-    app.emit(TIMER_STATE_CHANGED, &view)
-        .map_err(|e| format!("广播计时状态失败：{e}"))?;
-
-    if phase_before != phase_after {
-        app.emit(TIMER_PHASE_CHANGED, &view)
-            .map_err(|e| format!("广播阶段切换失败：{e}"))?;
-    }
-
+    let view = timer_service::apply(app, apply)?;
+    bar_service::refresh(app);
     Ok(view)
-}
-
-/// 落盘运行态与今日计数。只在这两者真的变了的时候由调用方触发，不做定时写盘。
-fn persist(app: &AppHandle, state: &TimerState, today: &TodayRounds) -> Result<(), String> {
-    let settings = app.state::<Mutex<SettingsStore>>();
-    let mut store = settings
-        .lock()
-        .map_err(|_| "配置状态已损坏".to_string())?;
-    store.set_timer_state(state)?;
-    store.set_today_rounds(today)
 }
 
 /// 命中 `eyeReminderEveryRounds` 就遮屏一次；`0` = 不遮屏（ADR-009 §2）。
@@ -168,7 +112,7 @@ fn open_eye_mask(app: &AppHandle, config: &TimerConfig, completed_rounds: u32) {
         return;
     }
 
-    if let Err(error) = crate::services::mask_service::show(app, config) {
+    if let Err(error) = mask_service::show(app, config) {
         eprintln!("[prismbar] 打开遮屏失败：{error}");
     }
 }
@@ -203,7 +147,7 @@ pub fn scheduler_tick(app: &AppHandle) -> Result<(), String> {
     };
 
     if advanced {
-        persist(app, &state, &today)?;
+        timer_service::persist(app, &state, &today)?;
         app.emit(TIMER_STATE_CHANGED, &view)
             .map_err(|e| format!("广播计时状态失败：{e}"))?;
         // 阶段切换是护眼提醒的触发点（ADR-004 §8）
@@ -221,6 +165,10 @@ pub fn scheduler_tick(app: &AppHandle) -> Result<(), String> {
         app.emit(TIMER_TICK, &view)
             .map_err(|e| format!("广播计时刷新失败：{e}"))?;
     }
+
+    // 原生柱体听不懂事件，每拍都要问一次"该画成什么样"（ADR-018 §6）。
+    // 填充是 1% 一步，绝大多数拍只做一次指纹比对。
+    bar_service::refresh(app);
 
     Ok(())
 }

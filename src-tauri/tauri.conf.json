@@ -12,24 +12,6 @@
   "app": {
     "windows": [
       {
-        "label": "bar",
-        "title": "彩虹柱",
-        "width": 3,
-        "height": 90,
-        "resizable": false,
-        "maximizable": false,
-        "minimizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "visible": false,
-        "create": false,
-        "dragDropEnabled": false
-      },
-      {
         "label": "overlay",
         "title": "彩虹柱 · 覆盖层",
         "width": 480,
