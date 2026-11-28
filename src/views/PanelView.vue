@@ -6,12 +6,14 @@ import { getVersion } from '@tauri-apps/api/app'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { MODULES, TAB_MODULES } from '../modules/host/demoModules'
 import type {
+  ModuleEntry,
   ModuleSettingsPage,
   SettingItem as ModuleSettingItem,
 } from '../modules/host/demoModules'
 import CalcPage from '../components/panel/CalcPage.vue'
 import ClockPage from '../components/panel/ClockPage.vue'
 import TodoPage from '../components/panel/TodoPage.vue'
+import ToolsPage from '../components/panel/ToolsPage.vue'
 import type { ConfigValues } from '../services/timerService'
 import {
   PHASE_LABEL,
@@ -24,8 +26,15 @@ import {
   stopTimer,
 } from '../services/timerService'
 import type { TimerView } from '../services/timerService'
-import { formatDuration, formatMoment } from '../services/format'
+import { formatDuration } from '../services/format'
 import { closePanel, takePanelRequest } from '../services/panelService'
+import {
+  MODULE_REGISTRY_CHANGED,
+  getModuleOrder,
+  moveItem,
+  normalizeOrder,
+  reorderModules,
+} from '../services/moduleService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
 import {
@@ -56,6 +65,62 @@ const busy = ref(false)
 /** 计时状态：Rust 是唯一权威，这里只做最后一次快照（ADR-004 §7）。 */
 const timer = ref<TimerView | null>(null)
 
+/**
+ * 模块顺序（ADR-002 §2.4）。初值就是声明序——「没存过顺序」与「按声明序」
+ * 是同一个结果，所以读到空数组不必特殊对待。
+ *
+ * 它只决定两处：切换条与下面那个列表。**柱体不跟着重排**（柱按 `MODULES` 声明序）。
+ */
+const declaredIds = MODULES.map((module) => module.id)
+/** 兜底柱（`pin: 'last'`）钉死末位：不可拖、不可被越过。 */
+const tailIds = MODULES.filter((module) => module.bar.pin === 'last').map((module) => module.id)
+const moduleOrder = ref<string[]>(declaredIds)
+/** 落盘失败时留在页面上的一句话。auto-clear 会让用户错过它，所以一直留到下次拖动。 */
+const orderError = ref<string | null>(null)
+
+/** 拖动中的一次手势。`null` = 没在拖。 */
+interface DragState {
+  id: string
+  /** 起始下标（在 `orderedModules` 里） */
+  from: number
+  /** 指针起始的视口 Y，被拖动那行跟着它走 */
+  y0: number
+  dy: number
+  /** 落点：插在第几项之前（0..可拖项数） */
+  to: number
+}
+const drag = ref<DragState | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+/** 拖动开始时量的行矩形（视口坐标）。拖动期间列表不重排，量一次就够。 */
+let rowRects: Array<{ top: number; bottom: number }> = []
+
+/** 按用户顺序排好的模块。存档里可能有多余或缺少的 id，这里一律归一化。 */
+const orderedModules = computed<ModuleEntry[]>(() => {
+  const byId = new Map(MODULES.map((module) => [module.id, module]))
+  const result: ModuleEntry[] = []
+  for (const id of normalizeOrder(moduleOrder.value, declaredIds, tailIds)) {
+    const module = byId.get(id)
+    if (module !== undefined) result.push(module)
+  }
+  return result
+})
+
+/** 切换条 = 声明了 `tab` 的模块，按用户顺序；「我的」在模板里固定末尾。 */
+const tabModules = computed(() => orderedModules.value.filter((module) => module.tab))
+
+/** 可拖的范围：钉死末位的兜底柱不参与，落点也不能越过它。 */
+const sortableCount = computed(
+  () => orderedModules.value.filter((module) => module.bar.pin !== 'last').length,
+)
+
+/** 落点画在哪一行上方。原地不动（`to === from` 或紧接其后）不画线。 */
+const dropAt = computed(() => {
+  const current = drag.value
+  if (current === null) return null
+  if (current.to === current.from || current.to === current.from + 1) return null
+  return current.to
+})
+
 const unlisteners: UnlistenFn[] = []
 
 const currentModule = computed(() => {
@@ -73,14 +138,11 @@ const tenVpxPhysical = computed(() =>
   Math.round(10 * metrics.value.scale * (window.devicePixelRatio || 1)),
 )
 
-/** 阶段：专注 / 短休 / 长休；未开始与暂停各带一个后缀，避免看起来像在跑。 */
+/** 阶段：专注 / 短休 / 长休。未开始与暂停不再加后缀——两者对用户是同一件事"没在跑"。 */
 const phaseText = computed(() => {
   const state = timer.value
   if (state === null) return '—'
-  const label = PHASE_LABEL[state.phase]
-  if (state.status === 'idle') return `${label} · 未开始`
-  if (state.status === 'paused') return `${label} · 已暂停`
-  return label
+  return PHASE_LABEL[state.phase]
 })
 
 const elapsedText = computed(() =>
@@ -88,9 +150,6 @@ const elapsedText = computed(() =>
 )
 const fillPercentText = computed(() =>
   timer.value === null ? '—' : `${(timer.value.fill * 100).toFixed(2)}%`,
-)
-const startedText = computed(() =>
-  timer.value === null ? '—' : formatMoment(timer.value.startedAt),
 )
 const todayText = computed(() => (timer.value === null ? '—' : `${timer.value.todayRounds} 个`))
 
@@ -365,6 +424,101 @@ function openMine() {
   configValues.value = null
 }
 
+/** 兜底柱钉死末位（ADR-002 §2.4 约束表）。 */
+function isPinned(module: ModuleEntry): boolean {
+  return module.bar.pin === 'last'
+}
+
+/** 三道杠把手按下：开始一次拖动。 */
+function startDrag(event: PointerEvent, index: number) {
+  if (event.button !== 0 || busy.value) return
+  const module = orderedModules.value[index]
+  if (module === undefined || isPinned(module)) return
+
+  // 不让浏览器把这次按下解释成"选中文字"或"开始滚动"
+  event.preventDefault()
+  measureRows()
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  drag.value = { id: module.id, from: index, y0: event.clientY, dy: 0, to: index }
+}
+
+/** 量一次每行的位置。拖动期间列表不重排，所以量一次就够。 */
+function measureRows() {
+  const rows = listEl.value?.children ?? []
+  rowRects = Array.from(rows).map((row) => {
+    const rect = row.getBoundingClientRect()
+    return { top: rect.top, bottom: rect.bottom }
+  })
+}
+
+/**
+ * 光标落在第几个插入位。判据是「过了这一行的中线」而不是「指针在这行里」——
+ * 后者在两行交界处会来回跳。
+ */
+function dropIndexAt(clientY: number): number {
+  const limit = sortableCount.value
+  let to = 0
+  for (let index = 0; index < limit; index += 1) {
+    const rect = rowRects[index]
+    if (rect === undefined) break
+    if (clientY > (rect.top + rect.bottom) / 2) to = index + 1
+  }
+  return to
+}
+
+function moveDrag(event: PointerEvent) {
+  const current = drag.value
+  if (current === null) return
+  drag.value = { ...current, dy: event.clientY - current.y0, to: dropIndexAt(event.clientY) }
+}
+
+/** 被拖起来那一行跟着指针走，原来的位置留一个空档（界面不预告结果，落点靠那条线说）。 */
+function rowStyle(module: ModuleEntry): Record<string, string> | undefined {
+  const current = drag.value
+  if (current === null || current.id !== module.id) return undefined
+  return { transform: `translateY(${current.dy}px)` }
+}
+
+async function endDrag() {
+  const current = drag.value
+  drag.value = null
+  if (current === null) return
+
+  // 以"屏上这一份"为准算新顺序：`moduleOrder` 可能在归一化前后形状不同
+  const before = orderedModules.value.map((module) => module.id)
+  const next = moveItem(before, current.from, current.to)
+  // 原地放下不发命令：一次没有意义的写盘，也是一次可能的失败提示
+  if (sameOrder(before, next)) return
+  await commitOrder(next)
+}
+
+function sameOrder(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+
+/** 写顺序。不做乐观更新：成功才换列表，失败时列表本来就没动过（ADR-006 §3.2）。 */
+async function commitOrder(ids: string[]) {
+  busy.value = true
+  orderError.value = null
+  try {
+    moduleOrder.value = normalizeOrder(await reorderModules(ids), declaredIds, tailIds)
+  } catch (error) {
+    console.error('[prismbar] 保存模块顺序失败', error)
+    orderError.value = '顺序没能存下来，仍是原来的顺序。'
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 读一次存档里的顺序。读不到就是声明序——顺序不该挡住整个面板。 */
+async function loadOrder() {
+  try {
+    moduleOrder.value = normalizeOrder(await getModuleOrder(), declaredIds, tailIds)
+  } catch (error) {
+    console.error('[prismbar] 读取模块顺序失败', error)
+  }
+}
+
 /** 三个度量项共用一个步进器：命令不同，读回来的都是全量 metrics。 */
 async function nudge(kind: 'scale' | 'tick' | 'guard', delta: number) {
   if (busy.value) return
@@ -461,6 +615,14 @@ onMounted(async () => {
     console.error('[prismbar] 读取版本号失败', error)
   }
 
+  // 顺序只是展示偏好：读到就换、读不到就是声明序，不挡住别的事
+  await loadOrder()
+  unlisteners.push(
+    await listen(MODULE_REGISTRY_CHANGED, () => {
+      void loadOrder()
+    }),
+  )
+
   // 事件只是通知：先主动取一次，之后靠 tick / state-changed 刷新（ADR-006 §4）
   try {
     timer.value = await getTimerState()
@@ -523,7 +685,7 @@ function onKeydown(event: KeyboardEvent) {
 
     <nav class="tabs">
       <button
-        v-for="module in TAB_MODULES"
+        v-for="module in tabModules"
         :key="module.id"
         class="tab"
         type="button"
@@ -546,22 +708,52 @@ function onKeydown(event: KeyboardEvent) {
       <!-- 我的：模块管理 + 退出。管理动作只在这里，任何设置页里都没有 -->
       <template v-if="isMine">
         <h2 class="h2">模块</h2>
-        <ul class="list">
-          <li v-for="module in MODULES" :key="module.id">
-            <button
+        <ul ref="listEl" class="list">
+          <li
+            v-for="(module, index) in orderedModules"
+            :key="module.id"
+            :class="{ 'is-drop-above': dropAt === index }"
+          >
+            <!-- 一行拆成两块：左边只负责拖，右边整块进设置页。
+                 合成一个按钮的话，拖拽与点击会抢同一个 pointerdown，只能靠位移阈值猜 -->
+            <div
               class="row"
-              type="button"
-              :disabled="module.settingsPage === null"
-              @click="openSettings(module.id)"
+              :class="{ 'is-dragging': drag !== null && drag.id === module.id }"
+              :style="rowStyle(module)"
             >
-              <span class="grip" aria-hidden="true">▮</span>
-              <span class="row-name">{{ module.name }}</span>
-              <span class="row-meta">内置</span>
-              <!-- 有设置页才有 ›：它表示这一行能进去，不是"这是个设置" -->
-              <span v-if="module.settingsPage" class="chev" aria-hidden="true">›</span>
-            </button>
+              <button
+                class="grip"
+                type="button"
+                :disabled="isPinned(module)"
+                :aria-label="`拖动调整「${module.name}」的顺序`"
+                :title="isPinned(module) ? '它那条柱钉在最外侧，所以不参与调序' : '拖动调整顺序'"
+                @pointerdown="startDrag($event, index)"
+                @pointermove="moveDrag"
+                @pointerup="endDrag"
+                @pointercancel="endDrag"
+              >
+                <span aria-hidden="true" />
+                <span aria-hidden="true" />
+                <span aria-hidden="true" />
+              </button>
+              <button
+                class="row-main"
+                type="button"
+                :disabled="module.settingsPage === null"
+                @click="openSettings(module.id)"
+              >
+                <span class="row-name">{{ module.name }}</span>
+                <span class="row-meta">内置</span>
+                <!-- 有设置页才有 ›：它表示这一行能进去，不是"这是个设置" -->
+                <span v-if="module.settingsPage" class="chev" aria-hidden="true">›</span>
+              </button>
+            </div>
           </li>
         </ul>
+        <p v-if="orderError !== null" class="note is-warn">{{ orderError }}</p>
+        <p class="note">
+          拖左边的把手调整顺序。它只影响这里与切换条，不动柱体；最外侧那条柱固定末位。
+        </p>
         <p class="note">「›」表示这一行能进它的设置页；运行页在切换条上。</p>
 
         <button class="quit" type="button" @click="quit">退出彩虹柱</button>
@@ -764,10 +956,6 @@ function onKeydown(event: KeyboardEvent) {
                 <dd>{{ phaseText }}</dd>
               </div>
               <div class="fact">
-                <dt>自</dt>
-                <dd>{{ startedText }}</dd>
-              </div>
-              <div class="fact">
                 <dt>已过</dt>
                 <dd>{{ elapsedText }}（{{ fillPercentText }}）</dd>
               </div>
@@ -778,25 +966,19 @@ function onKeydown(event: KeyboardEvent) {
             </dl>
 
             <div class="actions">
+              <!-- 未开始与暂停共用一个「开始」：对用户是同一件事"没在跑，按一下接着走"，
+                   命令按状态分派；不区分状态是这一轮的明确决定 -->
               <button
-                v-if="timer === null || timer.status === 'idle'"
+                v-if="timer === null || timer.status !== 'running'"
                 type="button"
                 :disabled="busy || timer === null"
-                @click="timerAction('start')"
+                @click="timerAction(timer?.status === 'paused' ? 'resume' : 'start')"
               >
                 开始
               </button>
               <template v-else>
-                <button
-                  v-if="timer.status === 'running'"
-                  type="button"
-                  :disabled="busy"
-                  @click="timerAction('pause')"
-                >
+                <button type="button" :disabled="busy" @click="timerAction('pause')">
                   暂停
-                </button>
-                <button v-else type="button" :disabled="busy" @click="timerAction('resume')">
-                  继续
                 </button>
                 <button class="ghost" type="button" :disabled="busy" @click="timerAction('stop')">
                   结束
@@ -805,10 +987,11 @@ function onKeydown(event: KeyboardEvent) {
             </div>
           </template>
 
-          <!-- 待办 / 计时 / 计算器各自成页：宿主只认 kind，不认模块 id（ADR-002 §2.2） -->
+          <!-- 待办 / 计时 / 计算器 / 工具箱各自成页：宿主只认 kind，不认模块 id（ADR-002 §2.2） -->
           <TodoPage v-else-if="currentModule.runPage.kind === 'todo'" />
           <ClockPage v-else-if="currentModule.runPage.kind === 'clock'" />
           <CalcPage v-else-if="currentModule.runPage.kind === 'calc'" />
+          <ToolsPage v-else-if="currentModule.runPage.kind === 'tools'" />
         </template>
         <p v-else class="empty">暂无该页面</p>
       </template>
@@ -1046,11 +1229,16 @@ function onKeydown(event: KeyboardEvent) {
   list-style: none;
 }
 
-/* 整行是一个按钮：点哪都能进设置页，不必去瞄一个小图标 */
+/* 行的定位上下文：落点那条线要贴在行的上沿（`top: -1px` 正好压在分隔线上） */
+.list > li {
+  position: relative;
+}
+
+/* 整行是一个框：左把手 + 右主区，两块的 hover 一起亮，看起来仍是一行 */
 .row {
   display: flex;
   align-items: center;
-  gap: calc(8 * var(--vpx));
+  gap: calc(6 * var(--vpx));
   width: 100%;
   padding: calc(6 * var(--vpx)) calc(8 * var(--vpx));
   border: 1px solid var(--panel-line);
@@ -1059,25 +1247,91 @@ function onKeydown(event: KeyboardEvent) {
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .list > li:last-child .row {
   border-bottom: 1px solid var(--panel-line);
 }
 
-.row:hover:not(:disabled) {
+.row:hover {
   background: var(--panel-hover);
 }
 
-/* 没有设置页的模块：整行不可点，只剩展示（拖动与删除随 M1.5 接） */
-.row:disabled {
+/* 被拖起来的那一行：盖住它经过的行，不画阴影——这套界面只有 1px 细线，没有浮层 */
+.row.is-dragging {
+  position: relative;
+  z-index: 2;
+  background: var(--panel-bg);
+  cursor: grabbing;
+}
+
+/*
+ * 三道杠把手。用三根 1px 横线画，不用字符 ☰：字宽字重随字体变，1.3 缩放下会糊成一团。
+ * `touch-action: none` 把指针交给我们自己——否则 WebView 会把它当成滚动手势。
+ */
+.grip {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: calc(2 * var(--vpx));
+  flex: 0 0 auto;
+  width: calc(12 * var(--vpx));
+  height: var(--btn-h);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--panel-fg-dim);
+  cursor: grab;
+  touch-action: none;
+}
+
+.grip > span {
+  display: block;
+  height: 1px;
+  background: currentColor;
+}
+
+.grip:hover:not(:disabled) {
+  color: var(--panel-fg);
+}
+
+/* 钉死末位的那条：把手只作提示，拖不动 */
+.grip:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+/* 主区：点哪都能进设置页，不必去瞄一个小图标 */
+.row-main {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--vpx));
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row-main:disabled {
   color: var(--panel-fg-dim);
   cursor: default;
 }
 
-.grip {
-  color: var(--panel-fg-dim);
+/* 落点：一条与激活页签同色的线，画在"插到这一行之前"的位置 */
+.list > li.is-drop-above::before {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--phase-focus);
 }
 
 .row-name {
@@ -1282,6 +1536,10 @@ function onKeydown(event: KeyboardEvent) {
   color: var(--panel-fg-dim);
   font-size: var(--font-meta);
   line-height: 1.55;
+}
+
+.note.is-warn {
+  color: var(--alert);
 }
 
 /* 模块没有这一页时留的一句话，不是错误状态 */

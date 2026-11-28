@@ -97,11 +97,22 @@ impl WindowAnchor {
         ((along as f64) * MAX_LENGTH_RATIO).round() as i32
     }
 
-    /// 由锚点 + 屏幕物理矩形 + 换算系数算出窗口物理矩形。
+    /// 同上，但起点端为三角让出 `lead_vpx`。
     ///
-    /// `k = uiScale × dpr`，是 vpx → 物理像素的唯一换算（ADR-011 §2.2）。
-    /// `thickness_vpx` 来自当前柱布局（`Σ barWidth`），不由锚点决定。
-    pub fn rect(&self, screen: Rect, k: f64, thickness_vpx: f64) -> Rect {
+    /// 让位段加在**起点那一端**（竖向在下、横向在左），窗口只朝起点方向加长，
+    /// 柱与终点都不动：三角要占 0.866 × 柱厚，可它该占的是刻度的地方，
+    /// 不该把柱变短（ADR-003 §2.2）。定位仍按**不含让位**的尺寸算，
+    /// 所以柱在屏幕上的位置与没让位时一模一样。
+    ///
+    /// 贴屏幕边、长度顶满时没有地方可长，clamp 会把窗口推回屏内——
+    /// 那时表现为整体平移，而不是柱被压短。
+    pub fn rect_with_lead(
+        &self,
+        screen: Rect,
+        k: f64,
+        thickness_vpx: f64,
+        lead_vpx: f64,
+    ) -> Rect {
         let a = self.normalized();
         let k = sanitize(k);
 
@@ -109,8 +120,13 @@ impl WindowAnchor {
         let length = to_px(a.length, k)
             .min(Self::along_max(screen, a.edge))
             .max(1);
+        let lead = if lead_vpx.is_finite() {
+            (lead_vpx.max(0.0) * k).round() as i32
+        } else {
+            0
+        };
 
-        let (width, height) = if a.edge.is_vertical() {
+        let (base_width, base_height) = if a.edge.is_vertical() {
             (thickness, length)
         } else {
             (length, thickness)
@@ -119,13 +135,24 @@ impl WindowAnchor {
         // 贴着屏幕物理边缘，不留缝：柱体的外缘就是屏幕的外缘
         let x = match a.edge {
             Edge::Left => screen.x,
-            Edge::Right => screen.x + screen.width - width,
-            Edge::Top | Edge::Bottom => offset_start(screen.x, screen.width, width, a.offset_ratio),
+            Edge::Right => screen.x + screen.width - base_width,
+            Edge::Top | Edge::Bottom => {
+                offset_start(screen.x, screen.width, base_width, a.offset_ratio)
+            }
         };
         let y = match a.edge {
             Edge::Top => screen.y,
-            Edge::Bottom => screen.y + screen.height - height,
-            Edge::Left | Edge::Right => offset_start(screen.y, screen.height, height, a.offset_ratio),
+            Edge::Bottom => screen.y + screen.height - base_height,
+            Edge::Left | Edge::Right => {
+                offset_start(screen.y, screen.height, base_height, a.offset_ratio)
+            }
+        };
+
+        // 让位只加长、不移动：竖向起点在下（底边外扩），横向起点在左（右边外扩）。
+        let (width, height) = if a.edge.is_vertical() {
+            (base_width, base_height + lead)
+        } else {
+            (base_width + lead, base_height)
         };
 
         Rect {
@@ -133,6 +160,25 @@ impl WindowAnchor {
             y: y.clamp(screen.y, (screen.y + screen.height - height).max(screen.y)),
             width,
             height,
+        }
+    }
+
+    /// 把含让位的窗口矩形收回到「只有柱的那部分」，用于松手吸附时反算沿边比例。
+    pub fn without_lead(rect: Rect, edge: Edge, lead_px: i32) -> Rect {
+        if lead_px <= 0 {
+            return rect;
+        }
+
+        if edge.is_vertical() {
+            Rect {
+                height: (rect.height - lead_px).max(1),
+                ..rect
+            }
+        } else {
+            Rect {
+                width: (rect.width - lead_px).max(1),
+                ..rect
+            }
         }
     }
 
@@ -226,6 +272,18 @@ fn finite_at_least(value: f64, min: f64) -> f64 {
 mod tests {
     use super::*;
 
+    /// 生产路径永远带让位参数（0 或正值），测试里只关心不让位的那种几何，
+    /// 这里补一个三参数版本，免得每条断言都多写一个 `0.0`。
+    trait NoLead {
+        fn rect(&self, screen: Rect, k: f64, thickness_vpx: f64) -> Rect;
+    }
+
+    impl NoLead for WindowAnchor {
+        fn rect(&self, screen: Rect, k: f64, thickness_vpx: f64) -> Rect {
+            self.rect_with_lead(screen, k, thickness_vpx, 0.0)
+        }
+    }
+
     /// 默认柱宽（vpx），测试里固定成一条 3 vpx 的柱。
     const T: f64 = 3.0;
 
@@ -269,8 +327,24 @@ mod tests {
     }
 
     #[test]
-    fn thickness_comes_from_layout_not_anchor() {
-        // 五条 3 vpx 柱、柱间无缝隙
+    fn lead_extends_window_toward_the_start_end_only() {
+        // 横向（贴底边）：起点在左，窗口往右长一段，柱的左上角不挪
+        let base = anchor(Edge::Bottom).rect(screen_1080p(), 1.0, T);
+        let with_lead = anchor(Edge::Bottom).rect_with_lead(screen_1080p(), 1.0, T, 6.0);
+        assert_eq!(with_lead.x, base.x);
+        assert_eq!(with_lead.width, base.width + 6);
+        assert_eq!(with_lead.height, base.height);
+
+        // 竖向（贴右边）：起点在下，窗口向下长，顶端不挪
+        let base = WindowAnchor::default().rect(screen_1080p(), 1.0, T);
+        let with_lead = WindowAnchor::default().rect_with_lead(screen_1080p(), 1.0, T, 6.0);
+        assert_eq!(with_lead.x, base.x);
+        assert_eq!(with_lead.y, base.y);
+        assert_eq!(with_lead.height, base.height + 6);
+    }
+
+    #[test]
+    fn thickness_comes_from_layout_not_anchor() {        // 五条 3 vpx 柱、柱间无缝隙
         let rect = WindowAnchor::default().rect(screen_1080p(), 1.0, 15.0);
         assert_eq!(rect.width, 15);
         assert_eq!(rect.x, 1920 - 15);

@@ -41,6 +41,20 @@ const editUnit = ref<ClockUnit>('day')
 let ticker: number | null = null
 
 /**
+ * 每个整秒刷新一次读数。
+ *
+ * 用"到下一个整秒还有多久"的 `setTimeout` 续自己，而不是 `setInterval(1000)`：
+ * 后者的相位定在挂载那一刻，与墙上时钟差的这半拍会一直留着、还会随调度延迟累积。
+ */
+function scheduleTick() {
+  // `+1` 是防"早到"：落到整秒之后 1 ms，不会读到上一秒而白跑一轮。
+  ticker = window.setTimeout(() => {
+    now.value = Date.now()
+    scheduleTick()
+  }, 1001 - (Date.now() % 1000))
+}
+
+/**
  * 目标的基准时刻：向下取整到分钟。
  *
  * 用"此刻"就会每秒往前走一步，预览上的目标时刻一直在跳；取整到分钟之后它一分钟跳一次，
@@ -232,13 +246,11 @@ onMounted(async () => {
   }
 
   // 读数最小刻度是分，但"还有 1 分"要能自己变成"已过 1 分"，所以按秒刷新
-  ticker = window.setInterval(() => {
-    now.value = Date.now()
-  }, 1000)
+  scheduleTick()
 })
 
 onUnmounted(() => {
-  if (ticker !== null) window.clearInterval(ticker)
+  if (ticker !== null) window.clearTimeout(ticker)
 })
 </script>
 

@@ -35,9 +35,15 @@ pub fn rect_for(
     anchor: &WindowAnchor,
     thickness_vpx: f64,
     ui_scale: f64,
+    lead_vpx: f64,
 ) -> Result<Rect, String> {
     let (screen, dpr) = monitor_rect(window)?;
-    Ok(anchor.rect(screen, physical_factor(dpr, ui_scale), thickness_vpx))
+    Ok(anchor.rect_with_lead(
+        screen,
+        physical_factor(dpr, ui_scale),
+        thickness_vpx,
+        lead_vpx,
+    ))
 }
 
 /// 把锚点应用到窗口。
@@ -49,8 +55,9 @@ pub fn apply(
     anchor: &WindowAnchor,
     thickness_vpx: f64,
     ui_scale: f64,
+    lead_vpx: f64,
 ) -> Result<Rect, String> {
-    let rect = rect_for(window, anchor, thickness_vpx, ui_scale)?;
+    let rect = rect_for(window, anchor, thickness_vpx, ui_scale, lead_vpx)?;
     window_service::set_rect_no_activate(window, rect)?;
     Ok(rect)
 }
@@ -64,8 +71,9 @@ pub fn snap(
     anchor: &WindowAnchor,
     thickness_vpx: f64,
     ui_scale: f64,
+    lead_vpx: f64,
 ) -> Result<WindowAnchor, String> {
-    let (screen, _) = monitor_rect(window)?;
+    let (screen, dpr) = monitor_rect(window)?;
     let pos = window
         .outer_position()
         .map_err(|e| format!("读取窗口位置失败：{e}"))?;
@@ -80,8 +88,13 @@ pub fn snap(
         height: size.height as i32,
     };
 
+    // 窗口比柱多一条让位段。反算比例要用柱那部分的矩形，否则每吸附一次，
+    // 让位就被算进沿边长度，柱子会一格一格往上爬。
+    let lead_px = (lead_vpx.max(0.0) * physical_factor(dpr, ui_scale)).round() as i32;
+    let rect = WindowAnchor::without_lead(rect, anchor.normalized().edge, lead_px);
+
     let snapped = anchor.normalized().snapped_to(rect, screen);
-    apply(window, &snapped, thickness_vpx, ui_scale)?;
+    apply(window, &snapped, thickness_vpx, ui_scale, lead_vpx)?;
 
     Ok(snapped)
 }

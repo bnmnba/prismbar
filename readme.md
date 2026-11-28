@@ -13,7 +13,7 @@
 
 ## 1. 现在到哪一步
 
-**M1 已完成（按最终形态）**：默认 3 vpx × 90 vpx 的极窄边条，多个模块各占一条柱并列（≤4 条，间隙 2 vpx）；视觉分三段（起点刻度 / 主体 / 终点刻度），交互只有一个区域——左键开面板并切到该模块，右键 `onToggle`。贴四边之一吸附、自由拖动且拖不出工作区、锚点持久化到 `settings.json`、不抢焦点、vpx 尺寸体系（`ui.scale` 双端一致）都已实机逐像素验证，几何有 27 项 `cargo test` 覆盖。工具链：Node 24 / pnpm 10.28 / Rust 1.100 msvc / VS2022 + Win SDK / WebView2 157。
+**M1 已完成（按最终形态）**：默认 3 vpx × 90 vpx 的极窄边条，多个模块各占一条柱并列（≤4 条，间隙 2 vpx）；视觉分三段（起点刻度 / 主体 / 终点刻度），交互只有一个区域——左键开面板并切到该模块，右键 `onToggle`。贴四边之一吸附、自由拖动且拖不出工作区、锚点持久化到 `prismbar.json`、不抢焦点、vpx 尺寸体系（`ui.scale` 双端一致）都已实机逐像素验证，几何有 27 项 `cargo test` 覆盖。工具链：Node 24 / pnpm 10.28 / Rust 1.100 msvc / VS2022 + Win SDK / WebView2 157。
 
 下一步是 M2 计时状态机与 M3 番茄流程。**模块就是内置功能块，不做插件**（没有安装/卸载/沙箱/清单，见 ADR-002）。进度与待办见 `TODO.md`，验收标准见 `docs/ADR-008`。
 
@@ -122,6 +122,8 @@ cargo check --all-targets   # 编译检查（警告即失败）
 ```bash
 pnpm tauri build                    # 完整发行：release exe + msi + nsis 安装包
 pnpm tauri build --no-bundle        # 只要 exe，不打安装包
+#cargo build --release 打出来的 exe 没有内嵌前端（缺 custom-protocol 特性，二进制里搜不到 dist/assets/* 的文件名），它运行时去加载 http://localhost:1420 —— 没起 Vite 就是白页，起了 Vite 读的是 dev 页面。
+#pnpm tauri build --no-bundle 是可交付产物。上次我报的「冷启动 5–7 秒、Defender 首扫」就是踩了这个坑（页面在等一个不存在的 dev server），已在新文档里更正。
 ```
 
 | 产物 | 路径（相对 `src-tauri/target/release/`） | v0.1.0 实测 |

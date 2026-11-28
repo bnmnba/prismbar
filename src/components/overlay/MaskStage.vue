@@ -9,24 +9,42 @@ import {
   getMaskState,
   progressBetween,
   secondsUntil,
-} from '../services/maskService'
-import type { MaskView } from '../services/maskService'
-import { applyScale, getMetrics, panelScale } from '../services/uiService'
+} from '../../services/maskService'
+import type { MaskView } from '../../services/maskService'
+import { applyScale, getMetrics, panelScale } from '../../services/uiService'
 
 /**
- * 遮屏窗口（GLOSSARY §3「遮屏」）。它只做三件事：把剩余秒数写出来、
- * 画一条已经过去的进度、在允许的时刻给出"提前结束"。
+ * 遮屏（GLOSSARY §3「遮屏」）。它是覆盖层的 `mask` 模式——窗口、铺屏、层级都在
+ * `overlay_service` 里，这一页只管三件事：写剩余秒数、画一条已过的进度、
+ * 在允许的时刻给出「提前结束」（ADR-017 §4.4）。
  *
  * 所有判定都来自 Rust 给的三个时刻。这里既不自己数秒（`remaining--` 会因节流而偏），
- * 也不自己决定什么时候消失——到点由 Rust 收窗子，本页只跟着 `mask:hidden` 清屏。
+ * 也不自己决定什么时候消失——到点由 1Hz 调度线程收窗子，本页只跟着 `mask:hidden` 清屏。
  */
 const view = ref<MaskView | null>(null)
-/** 渲染节拍：4Hz 足够让进度线平滑，又不至于每秒重排几十次。 */
+/** 渲染节拍：**每个整秒一次**（2026-11-28）。倒计时与进度线的最小单位都是秒，
+ *  4Hz 只是让进度线看着更滑，代价是每秒白醒三次、每秒重排四次。 */
 const now = ref(Date.now())
 const error = ref<string | null>(null)
 
 const unlisteners: UnlistenFn[] = []
 let ticker: number | undefined
+
+/** 踩到下一个整秒，再自己续。用 `setInterval(1000)` 会与墙上时钟差半拍且会累积漂移。 */
+function startTicker() {
+  stopTicker()
+  // `+1` 是防"早到"：落到整秒之后 1 ms，不会读到上一秒而白跑一轮。
+  ticker = window.setTimeout(() => {
+    now.value = Date.now()
+    startTicker()
+  }, 1001 - (Date.now() % 1000))
+}
+
+/** 遮屏没显示就不走：覆盖层窗口是预热好一直藏着的，不该每秒醒一次。 */
+function stopTicker() {
+  if (ticker !== undefined) window.clearTimeout(ticker)
+  ticker = undefined
+}
 
 const nowSeconds = computed(() => now.value / 1000)
 const remaining = computed(() =>
@@ -36,7 +54,9 @@ const unlockIn = computed(() =>
   view.value === null ? 0 : secondsUntil(view.value.unlockAt, nowSeconds.value),
 )
 const progress = computed(() =>
-  view.value === null ? 1 : progressBetween(view.value.startedAt, view.value.untilAt, nowSeconds.value),
+  view.value === null
+    ? 1
+    : progressBetween(view.value.startedAt, view.value.untilAt, nowSeconds.value),
 )
 const canDismiss = computed(
   () => view.value !== null && view.value.unlockable && unlockIn.value === 0,
@@ -68,7 +88,7 @@ onMounted(async () => {
     console.error('[prismbar] 读取界面度量失败', reason)
   }
 
-  // 首次触发时 `mask:shown` 一定早于本窗口加载完，所以主动取一次当前状态
+  // 首次触发时 `mask:shown` 可能早于本窗口加载完，所以主动取一次当前状态
   try {
     view.value = await getMaskState()
   } catch (reason) {
@@ -79,26 +99,29 @@ onMounted(async () => {
     await listen<MaskView>(MASK_SHOWN, (event) => {
       view.value = event.payload
       error.value = null
+      // 从显示那一刻起按整秒走：读数与进度都是秒量，晚一拍就是差一秒
+      now.value = Date.now()
+      startTicker()
     }),
     await listen(MASK_HIDDEN, () => {
       view.value = null
       error.value = null
+      stopTicker()
     }),
   )
 
-  ticker = window.setInterval(() => {
-    now.value = Date.now()
-  }, 250)
+  // 窗口是预热好的，挂载时可能本来就有一个遮屏在显示（`mask:shown` 早于本页加载完）
+  if (view.value !== null) startTicker()
 })
 
 onUnmounted(() => {
   for (const unlisten of unlisteners) unlisten()
-  if (ticker !== undefined) window.clearInterval(ticker)
+  stopTicker()
 })
 </script>
 
 <template>
-  <div class="mask" @contextmenu.prevent>
+  <div class="mask-stage">
     <div class="progress" aria-hidden="true">
       <i :style="{ '--done': String(progress) }" />
     </div>
@@ -125,7 +148,7 @@ onUnmounted(() => {
 
 <style scoped>
 /* 满屏压暗：透明窗口的底色必须由这里画，否则会漏出桌面 */
-.mask {
+.mask-stage {
   position: fixed;
   inset: 0;
   display: flex;
@@ -150,12 +173,15 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.12);
 }
 
+/*
+ * 每秒跳一格，不做过渡（2026-11-28）：粒度到秒，进度线也就每秒长一截。
+ * 顺带去掉 `transition: width`——ADR-010 禁止对 width 做过渡（每帧重排整条线）。
+ */
 .progress i {
   display: block;
   width: calc(var(--done) * 100%);
   height: 100%;
   background: var(--phase-short-break);
-  transition: width 0.25s linear;
 }
 
 .stage {

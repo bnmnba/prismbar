@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::timer::TimerConfig;
-use crate::services::{anchor_service, clock_service::Clock, window_service};
-
-/// 遮屏窗口的 label（`tauri.conf.json` 里声明，启动时就建好、默认隐藏）。
-pub const MASK_WINDOW: &str = "mask";
+use crate::services::{
+    clock_service::Clock,
+    overlay_service::{self, CloseReason, Mode},
+};
 
 /// 遮屏出现了 / 消失了。前端只根据这两条事件决定画什么（ADR-006 §4）。
 pub const MASK_SHOWN: &str = "mask:shown";
@@ -121,44 +121,31 @@ impl MaskService {
     }
 }
 
-/// 开始遮屏：先落状态与广播，再把窗口顶到最上层——前端在窗口出现之前就已经画好了。
+/// 开始遮屏：先落状态与广播，再由覆盖层把整个虚拟屏盖上。
+///
+/// 铺满**所有**屏（ADR-017 §4.4）：原先只盖柱体所在那块，另一块是亮的，等于没提醒。
+/// 窗口、光标、层级全交给 `overlay_service`——遮屏只是它的一种模式。
 pub fn show(app: &AppHandle, config: &TimerConfig) -> Result<MaskView, String> {
-    let window = app
-        .get_webview_window(MASK_WINDOW)
-        .ok_or_else(|| "遮屏窗口不存在".to_string())?;
-    let bar = app
-        .get_webview_window("bar")
-        .ok_or_else(|| "柱窗口不存在".to_string())?;
-
     let view = {
         let state = app.state::<Mutex<MaskService>>();
         let mut service = state.lock().map_err(|_| "遮屏状态已损坏".to_string())?;
         service.open(config)
     };
 
+    // 已经开着（连续两个阶段都在几秒内结束）时只重新计时，覆盖层那边认这种重复
+    overlay_service::begin(app, Mode::Mask)?;
+
     app.emit(MASK_SHOWN, view)
         .map_err(|e| format!("广播遮屏失败：{e}"))?;
-
-    // 遮柱所在的那块屏（V0.1 单屏）：铺满整块，不靠 fullscreen 标志——
-    // 无边框窗口按显示器矩形摆放，任务栏也一起盖住，且不会进入独占全屏模式。
-    let (screen, _) = anchor_service::monitor_rect(&bar)?;
-    window_service::cover_topmost(&window, screen)?;
-
-    // 抢一次焦点：不抢的话键盘输入会继续进那个已经被盖住的应用，用户看不见自己在打什么。
-    // 遮屏本身是一次明确的打断（用户自己配的），丢焦点在这里是必要代价（ADR-009 §2）。
-    window_service::bring_to_front(&window)?;
 
     Ok(view)
 }
 
-/// 收起遮屏窗口并广播。到期与手动结束都走这里。
-///
-/// 用 `hide_forced` 而不是 `window.hide()`：遮屏是靠 raw `SetWindowPos` 显示出来的，
-/// tao 记的可见性仍是 false，`hide()` 会因"没有变化"直接返回（见 `window_service::hide_forced`）。
+/// 收起遮屏并广播。到期与手动结束都走这里。
 pub fn hide(app: &AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(MASK_WINDOW) {
-        window_service::hide_forced(&window)?;
-    }
+    // 遮屏是覆盖层的 `mask` 模式，收窗口是那一层的事
+    overlay_service::close(app, CloseReason::Done)?;
+
     app.emit(MASK_HIDDEN, ())
         .map_err(|e| format!("广播遮屏结束失败：{e}"))
 }

@@ -1,8 +1,13 @@
 pub mod anchor_service;
 pub mod autostart_service;
 pub mod clock_service;
+pub mod color_service;
 pub mod mask_service;
+pub mod overlay_service;
 pub mod panel_service;
+pub mod pin_service;
 pub mod settings_service;
+pub mod single_instance;
 pub mod timer_service;
+pub mod tool_service;
 pub mod window_service;

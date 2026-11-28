@@ -7,12 +7,12 @@
 
 | 项 | 值 |
 |---|---|
-| 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；遮屏（M4 的护眼提醒）已落地；**面板五页：番茄钟 / 待办 / 计时 / 计算器 / 我的（ADR-013 / ADR-014）**；剩下 SQLite 三表与 Session 记录 |
+| 阶段 | **M2 计时状态机已跑通**（七个命令 + 1Hz 调度 + 运行页真数据 + 柱体接真实进度）；遮屏（M4 的护眼提醒）已落地；**面板六页：番茄钟 / 待办 / 计时 / 计算器 / 工具箱 / 我的（ADR-013 / ADR-014 / ADR-015）**；剩下 SQLite 三表与 Session 记录 |
 | 环境 | node v24.13.0 · pnpm 10.28.2（均在 `D:\app\node-v24.13.0-win-x64`） · Rust 1.100 stable-msvc · WebView2 157 |
-| 校验 | `pnpm exec vue-tsc --noEmit`、`cargo test`（**81 passed**）、零编译告警均通过；release exe 已重建（2026-11-24 21:27，含小数周期（回填精度修正）与计算器页）；**K 项（柱体厚度失配）与 L 项（配置目录便携优先）尚未进该 exe**，要出包得再跑一次 `pnpm tauri build --no-bundle` |
+| 校验 | `pnpm check`、`cargo test`（**102 passed**）、零编译告警均通过；工具箱（取色 + 截屏 + 录屏占位）已落代码并实机自测（见 N）；柱体启动链路与面板首击已实机自测（见 O），exe 已按 `pnpm tauri build --no-bundle` 重建；实机探针脚本收进 `scripts/`（见 P） |
 | 未验 | M2 状态机的实机链路（右键暂停/继续、到点自动切阶段、运行页每秒刷新、重启后接着走、**暂停中杀进程再启动仍停在暂停且剩余不变**）；番茄钟四个输入框的实机手感（夹取回填、空框还原、回车提交、句子里的内联框对齐）；兜底宽度调到 0 后那条柱消失、且应用设置仍能从「我的」进；设置页三项步进的实机手感；开机启动（只有 release 可用）；置顶重申（要另一个 TOPMOST 窗口压上来才触发；压完之后放着不管，0.5 秒内应自己回到上面；开始菜单/通知中心展开时柱体没被兜底顶到其上方，若被顶上去就在 `is_covered` 里排除 shell 弹层）；150% + uiScale 1.8 时面板停在屏幕内；改缩放后柱窗口矩形跟着变；`×` 与 Esc 收起；**本轮三处（跑着改番茄钟时长后「已过」照常上涨、暂停再继续后总长不变；点最外那条柱回到上次那一页、点内容柱才切模块；正计时填上柱上限后能上柱、到上限柱体满格转红）**；**计算器页（键盘直接敲、`=` 之后按字符开新算式、`1/3` 的 `≈` 与 20 位说明、40 位以上结果在结果行里滚动而不是顶走按键、缩放下键位手感）** |
 | 运行方式 | `pnpm tauri dev`（会自己起 Vite）。**不要**只跑 `pnpm run dev`——那只起前端，没有桌面外壳 |
-| 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。冷启动到柱窗可见实测 266 / 286 ms；首启 469 ms（Defender 扫新 exe），再往后是文件缓存命中。首次启动在 **exe 旁边**生成 `settings.json`（便携态，ADR-005 §5）：拷 exe + 这个文件到别的机器就是整套配置 |
+| 直接打开 | `pnpm tauri build --no-bundle` → `src-tauri/target/release/prismbar.exe`（单文件，双击即开）。**只有这条命令会内嵌前端**：`cargo build --release` 打出来的 exe 缺 `custom-protocol`，会去加载 `localhost:1420`（见 O）。冷启动到柱窗可见实测 266 / 286 ms 是遮屏窗口还不存在时的数字；**2026-11-24 深夜复测 5–8 秒，其中 4–6 秒是 WebView2 建窗本身**。首次启动在 **exe 旁边**生成 `prismbar.json`（便携态，ADR-016）：拷 exe + 这个文件到别的机器就是整套配置 |
 
 ## 一之二、本轮交接（新会话先读这段）
 
@@ -35,7 +35,7 @@
 
 **B. M2 配置块（番茄钟的可改值）**
 
-- **`timer.config` 整份一个键**存在 `settings.json`（ADR-004 §4）。M2 建库时原样搬进 `settings` 表，键名不变。
+- **`timer.config` 整份一个键**存在 `prismbar.json`（ADR-004 §4）。M2 建库时原样搬进 `settings` 表，键名不变。
 - **七个键**：三段时长（秒存、分显，须为 60 的整倍）、`longBreakInterval`、两个自动开关、`eyeReminderEveryRounds`。
 - **护眼挂在阶段切换上**（2026-11-22 第二次修订）：「每 N 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」。
   原先的 `eyeReminderAtMinute`（专注第 M 分钟）已删除——那版会与阶段结束撞车，且带来"M 的上限跟着专注时长走"的跨字段耦合。连带改了 **AGENTS 铁律 6**。
@@ -141,15 +141,177 @@
 - 可写性用一次"建了立刻删"的探针（`settings.tmp.probe`），不碰 `settings.json` 本身：空文件会被 `load` 当成坏档改名，等于凭空造一个 `settings.corrupt.json`。
 - 两条测试锁住：`portable_settings_beside_exe_win`（三档优先级 + 不留探针）、`unwritable_exe_dir_falls_back_to_app_dir`。
 - **代价**（已写进 ADR）：便携态存档在安装目录里，NSIS 卸载删整个目录时连它一起删。
-- **要验**：把现有 appdata 那份临时改名 → 启动应在 exe 旁边生成 `settings.json`；再启动一次不报错；拷 exe + 存档到别的目录启动，读到的应是同一份配置。
+- **要验**：把现有 appdata 那份临时改名 → 启动应在 exe 旁边生成 `settings.json`（**首次改动才落盘**：`load` 只读，第一次 `flush` 才建文件）；再启动一次不报错；拷 exe + 存档到别的目录启动，读到的应是同一份配置。
 
-## 二、可立即推进
+**M. 2026-11-24 晚：应用图标（换掉脚手架默认的黄青双环）**
+
+- **形状**：1024×1024 直角暗底（`#17191d`）+ 三条贯穿全高的柱，色序 橙 `#f07e35` / 青绿 `#76b790` / 蓝 `#6b8ff0`；每条先在柱位铺轨道色 `#23262b`，再从底边填到 86% / 42% / 66%——就是产品里"轨道 + 已过占比"的正面投影，颜色直接取 `tokens.css` 的阶段色与 `deadline` 蓝，不另起一套品牌色。
+- **生成**：`tmp/make-icon.tmp.py`（标准库 `zlib`+`struct` 直接写 PNG，不引依赖）→ `pnpm tauri icon tmp/icon-final.tmp.png` → `src-tauri/icons/` 全套（`icon.ico` 含 16/24/32/48/64/256、`icon.icns`、各 `Square*Logo`）。它顺带产出的 `icons/android`、`icons/ios` 已删（V0.1 不做移动端），`icons/64x64.png` 留着。
+- **exe 图标走哪条路**：`bundle.icon` 只作用于安装包；exe 自身的图标由 `tauri-build` 在 build.rs 里把 `icons/icon.ico` 写成 PE 资源（`target/release/build/prismbar/*/out/resource.lib`），链接时进 exe。
+- **坑（实测踩到）**：`tauri-build` 的 rerun 只盯 `tauri.conf.json` 与源码，**不盯 `icons/`**。只换图再 `cargo build` 只会重新链接、沿用旧 `resource.lib`——第一次重建出来的 exe 图标仍是黄青双环。换图后必须 `touch src-tauri/build.rs`（或改一次 `tauri.conf.json`）让资源重生成。
+- **验证**：`tmp/extract-exe-icon.tmp.py` 在 exe 里搜 PNG 帧，六档尺寸（16/24/32/48/64/256）与 `icon.ico` 的字节数逐档一致即已嵌入。
+
+**N. 2026-11-24 深夜：工具箱（取色 + 截屏，ADR-015）**
+
+- **新模块 `tools`**，排在 `calc` 之后：切换条六项（番茄钟 / 待办 / 计时 / 计算器 / 工具箱 / 我的），宽度账约 300 vpx < 可用 336，「我的」仍贴着右边。
+- **一页方块卡片 + 各自窗口**：卡片三列（`aspect-ratio: 1`，名称 + 一句说明 + 右下角 `↗`/`待做`），点开 `tool-color`（320×520）或 `tool-shot`（320×300）。窗口懒创建、× 只隐藏；位置走抽出来的 `panel_service::place_window`（与面板同一条几何，尺寸是参数）。
+- **取色**：藏起柱体/面板/工具窗口 → 等一帧 → 独立线程挂 `WH_MOUSE_LL` + `WH_KEYBOARD_LL` → 左键 `BitBlt` 1×1 取样并**吞掉这次点击**，右键或 Esc 取消 → 卸钩、复原窗口、再广播。窗口藏着期间没有视觉反馈，所以不发 hover 事件。
+- **截屏**：GDI 抓主屏 → 24 位 `CF_DIB` 进剪贴板 + PNG 存 `图片\Prismbar\截屏-<本地时间>.png`；`ShotView{width,height,copied,file}` 两条去向各自成败，只成一条时界面说清是哪一条。
+- **快捷键 `Ctrl+Alt+S`**：独立线程 `RegisterHotKey(NULL, …)`，`WM_HOTKEY` 进它自己的消息队列，面板没开也生效；注册失败由 `shot_hotkey` 回报，界面写「被占用」。
+- **世界名色 26 个**（品牌 8 / 颜料 8 / 年度色 6 / 学府 4），数据在 `src/data/famousColors.ts`；一个名字只给一个色值，出处写在 `note` 里，点色块 = 选中 + 复制。
+- **录屏只占位**：卡片可见不可点，理由见 ADR-015 §6（抓帧 + 编码 MP4 是独立里程碑）。
+- **Rust 新增**：`services/color_service.rs`、`services/tool_service.rs`、`commands/color.rs`、`commands/tool.rs`；`window_service::show_forced`（raw 显示、不抢焦点，与 `hide_forced` 成对）、`disable_transitions` + `flush_composition`（见下一节）。
+- **依赖**：`png 0.18`（ADR-005 §1 已登记）；`windows-sys` 加 `Win32_Graphics_Gdi` / `Win32_Graphics_Dwm` / `Win32_System_DataExchange` / `Win32_System_Memory` 四个特性。
+- **测试**：83 passed（新增两条：PNG 的行序与通道、HEX 格式校验）。
+- **实机验证揪出的一个真 bug**：第一次截出来的 PNG 里右侧有一个**半透明的截屏窗口残影**——`ShowWindow(SW_HIDE)` 之后 DWM 还有一段淡出动画，150 ms 时窗口正处在淡到一半的状态。修法是两条：建窗时 `DwmSetWindowAttribute(DWMWA_TRANSITIONS_FORCEDISABLED)` 关掉过渡动画（柱体 / 面板 / 工具窗口四处都调），藏完再 `DwmFlush` 等合成器吐出新一帧（`color_service::wait_hidden_frame`）。改完复测：残影没了，柱体与工具窗口都不在图上。
+- **已验证（实机，2026-11-25 凌晨）**：
+  - 工具箱页三张卡片正常；点卡片开出 320×520 / 320×300 的独立窗口，贴柱体内侧、顶端对齐，屏幕不够高时自动上移（520 vpx 在 768 高的屏上被夹到 y=92）。
+  - 点色卡 → 剪贴板变成 `#0ABAB5`，上方色块与「已复制 #0ABAB5 · 蒂芙尼蓝」同步。
+  - 吸管：点下去窗口立刻藏起来 → 在 (200,600) 点一下 → 剪贴板拿到 `#747474`，与事先采样的像素**完全一致**；窗口随后回到前台。在 WorkBuddy 侧栏的会话条目上取色，会话**没有**被切走，说明那一下点击确实被吞了。
+  - 截屏按钮与 `Ctrl+Alt+S`（面板全关时）都产出 1366×768 的剪贴板图 + `图片\Prismbar\截屏-*.png`，图里没有柱体、面板或工具窗口。
+  - 工具窗口的 `×` 只隐藏：窗口仍在（`IsWindowVisible=false` 但窗口对象还在），因此再点卡片是同一个页面、同一个已选颜色（同一条结论的两面，第二次打开没有单独点验）。
+- **验证方法**：`tmp/tools-flow.tmp.ps1`（开面板 → 工具箱 → 点卡片）、`tmp/verify-pipette.tmp.ps1`（吸管全流程 + 像素比对）、`tmp/verify-shot.tmp.ps1` / `tmp/verify-hotkey.tmp.ps1`（截屏与快捷键）、`tmp/verify-leak2.tmp.ps1`（取色前后各截一张，比对侧栏高亮）。这批脚本连同 `tmp/crop.tmp.ps1`、`tmp/pixel.tmp.ps1` 一起留着，下轮改窗口几何能直接复用。
+- **顺带发现（不属本轮）**：这台机器上屏幕是 1366×768、任务栏常显，而柱体的锚点夹取用的是**整块显示器**而不是工作区——`edge: bottom` 时柱体正好落在任务栏底下，点不到。测试期间临时改成 `edge: right` 才验得下去，验完已把 `settings.json` 还原。是否改成按工作区夹取，留待下一轮定。
+
+**O. 2026-11-24 深夜：柱体启动顺序 + 面板首次点击（已实机自测）**
+
+四个原因叠在一起，表现为「重启后计时柱不见了」「上柱要点两次」「第一次打开好久才渲染正常」：
+
+- **① 状态下得比窗口晚（根因）**：Tauri 的动作顺序是「建 `tauri.conf.json` 里的窗口 → 跑 `setup`」，而 `app.manage()` 只能在 `setup` 里做。于是柱窗的页面先跑起来、开始调 `ui_get_metrics` / `timer_get_state` / `clock_get` / `window_get_anchor`，**四条全报 `state not managed`**（前端 console 抓得到原文）。计时板读不到 → `clockBar` 恒为 null → 计时柱不存在，而这几条读都只发生在挂载那一刻，之后没有任何路径再补。修法：两个窗口在配置里改 `create: false`，`lib.rs` 里**先 manage、再亲手建柱窗**（`WebviewWindowBuilder::from_config`）。
+- **② 遮屏窗在启动时建**：第二个 WebView2 窗口的建窗代价本机实测 4 秒级，它排在柱窗之后，于是柱体被拖到 9 秒后才露面。修法：`mask_service::ensure` 按需建，启动 6 秒后由后台线程预热一次（第一次真遮屏时不该"现建现闪"）。
+- **③ 第一帧按默认布局显示**：默认布局只有一条柱（3 vpx），窗口约 4px 高，柱条两端的起止刻度就把它吃满——看上去就是"柱全没了"。修法：`bar_set_layout` 第一次到达时才 `show()`，另留 2 秒兜底（前端挂死时柱体仍会出现）。
+- **④ 面板首击被系统吃掉**：`bring_to_front` 只把**顶层窗口**设成前台，焦点仍停在外层 `HWND` 上，用户第一下点击被拿去"激活 WebView2 子窗口"，页面收不到。表现为点页签第一下不切页、点「上柱」第一下没反应。修法：`window_service::focus_webview` 按类名找 `Chrome_WidgetWin_*` 并 `SetFocus`（按需 `AttachThreadInput`）。
+- **顺带**：`BarView` 的启动读取收成一条 `loadStartup`，按 200 / 600 / 1500 ms 递增补问（原先只有度量和 ping 补问、固定 1.5 秒）。现在正常情况下一次就读全，补问只在宿主的 `manage` 真迟到时兜着。
+- **实测（本机，`pnpm tauri build --no-bundle` 产物）**：柱窗首帧 **117×12**（3 条柱，不再有 4px 的错帧），从启动到可见 5–8 秒，其中 4–6 秒是 WebView2 建窗本身；前端 console 零错误。端到端：点柱开面板 → 点一下「计时」页签即切换（`document.hasFocus() = true`）→ 点一下「上柱」即落盘 `barId`，柱体随之 8px → 12px。
+- **坑（重要）**：`cargo build --release` 打出来的 exe **不带内嵌前端**（缺 `custom-protocol` 特性，二进制里搜不到 `dist/assets/*` 的文件名），它会去加载 `http://localhost:1420`——没起 Vite 就是一张白页，起了 Vite 则读的是 dev 页面。**只有 `pnpm tauri build --no-bundle` 是可交付产物**。上一轮记的"冷启动 5–7 秒才显示"多半是这个假象（页面在等一个不存在的 dev server），不是 Defender。
+- **自测脚本**（都在 `tmp/`）：`run-cdp.tmp.ps1`（带 9222 启动 + 轮询窗口矩形与可见性）、`cdp-console.tmp.mjs`（抓柱窗 console）、`cdp-targets.tmp.mjs`（列所有页面及其 DOM）、`e2e-up.tmp.ps1`（点柱 → 点页签 → 点一次上柱 → 读盘上 `barId`）。**PS 脚本里的中文注释必须让文件带 UTF-8 BOM**：PowerShell 5.1 按 ANSI 读无 BOM 的 UTF-8 时，某个双字节组合会把后面的字节读成引号，整个脚本解析失败（`Add-Type @"…"@` 首当其冲）。
+
+**P. 2026-11-25 凌晨：实机探针脚本收进 `scripts/`**
+
+- 上一轮验工具箱时写的那批 `tmp/*.tmp.ps1`，每个都自带一份 `Add-Type` + 找窗口 + 点坐标，还把 `1920×1080` 和 `tmp\` 路径写死。收成 `scripts/`：一个 `ui-lib.ps1`（点源）+ 七个脚本，用法见 `scripts/README.md`。
+- **坐标不写死像素**：`$UI` 存的是「实测像素 ÷ 该窗口的实测宽（高）」，随 `ui.scale` 自动缩放；只有布局本身变了才要重测，用 `measure-tabs.ps1`（扫标签栏亮像素、按字距拼回标签）量。
+- **窗口靠尺寸带分类**（`$Bands`）：遮屏是整屏 1920×1080、会被误认成面板，隐藏态又是 480×320、会被误认成截屏窗；两个上界都要有。
+- **两个探针自身的坑**：① PowerShell 变量名不分大小写，`capture.ps1` 里 `$x = [int]$xy[0]` 会把 `-X` 参数覆盖掉；② `@($start, $x - 1)` 里逗号优先级高于减号，会被解析成 `($start, $x) - 1`，必须写成 `@($start, ($x - 1))`。
+- **冒烟（2026-11-25 07:1x，`pnpm tauri build --no-bundle` 产物）**：`open-tool` 开窗 416×676 @1018,20；吸管 `match=True`（`#5D5D5D`，采样前必须先把光标挪到落点，否则 hover 高亮让两次取的不是同一个颜色）；截屏按钮与 `Ctrl+Alt+S` 都出剪贴板图 + PNG、图里无残影；关窗重开 `same_hwnd=True` / `clip_kept=True`。
+- **顺带发现一个真缺陷**（未改，记在 §二）：`capture_screen` 用 `SM_CXSCREEN` 取主屏尺寸并从 (0,0) 抓，本机双屏（1920+1366）截出来只有 1920×1080，副屏整个丢失。
+
+**Q. 2026-11-26：单实例、模块排序、覆盖层、番茄钟界面、计时模型** —— **五件都已落地，等实机验**
+
+五件事一起定，全部先改文档再改代码。文档落点：ADR-016（新）、ADR-017（新）、ADR-004 重写 §2/§3/§9/§10、ADR-002 §2.3/§2.4、ADR-003 §2.2、ADR-005 §5、ADR-006 §2/§3.2/§4、ADR-007 §1/§3/§6、ADR-010 §4.1、ADR-015 §2/§3/§4/§6/§7、GLOSSARY。
+
+1. **单实例 + 配置文件改名**（ADR-016）：`prismbar.json` + `prismbar.lock`（dev 用 `prismbar.dev.lock`），与 exe 同目录、同名不同后缀；exe 旁不可写退回 `{appDataDir}/Prismbar/`，文件名不变。锁用独占句柄（`share_mode(0)`），**文件在不在不算数**，退出不删，只有共享冲突才拦。被拦时只弹一句「已经在运行，无需重复启动」然后退出，**不唤起面板**。检查点在 `run()` 第一行，早于 `Builder`。旧 `settings.json` 一次性改名成 `prismbar.json`，旧的留 `.bak`。
+2. **「我的」模块排序**（ADR-002 §2.4）：拖动行首**三道杠**把手（CSS 三根 1px 横线，不用 `☰` 字符），store `modules.order`，命令 `module_reorder(ids)`（ADR-006 早登记过，本轮实现）。**排序与上柱解耦**：柱的组成与顺序取 `MODULES` 声明序，排序只改切换条与列表。兜底柱钉末位。行结构从"整行一个 button"拆成"把手 + 主区"，否则拖拽与点击抢同一个 `pointerdown`。
+3. **覆盖层**（ADR-017）：`mask` 窗口改名 `overlay`，一个窗口铺满虚拟屏，四模式 `pick` / `shot` / `record` / `mask`。取色走**全透明的实时屏幕**（不截图、不藏窗、不挂钩子），光标用 CSS `cursor: url()` 换吸管；框选截屏压暗 + `box-shadow` 挖洞 + 十字光标，**可跨主副屏**，确认后藏一次再抓；框选录屏只交矩形；遮屏合并进来并**铺满所有屏**。坐标一律 `GetCursorPos`，DOM 只报时机。柱体在覆盖层期间暂停"重申 TOPMOST"，否则会浮到覆盖层上面。顺带把 `capture_screen` 改成虚拟屏。
+4. **番茄钟界面**：面板的「开始」按钮在未开始与暂停时都用同一个文字与命令分派（不再有「继续」），两者在界面上不区分；**柱体起点刻度**在未开始/暂停时切成尖朝内的三角（`BarSpec.startable`，`clip-path`，不新增 DOM），运行中恢复方块；起止刻度改成不透明、取 `var(--phase-idle)`。
+5. **计时模型换秒表模型**（ADR-004）：存档从 7 字段变 6 字段（`phase` / `total` / `lastStart` / `accumulated` / `completedFocusRounds` / `currentSessionId`），删 `status` 与 `is_coherent`；`resume()` 缩成一行（`lastStart = now`）；旧存档无损换算（`accumulated = total − (deadline − now|pausedAt)`）。
+
+**落地情况**：`services/single_instance.rs`、`commands/module.rs` + `services/moduleService.ts` + `PanelView` 的把手拖拽、`services/overlay_service.rs` + `commands/overlay.rs` + `OverlayView.vue`（`MaskView.vue` 并进 `components/overlay/MaskStage.vue`）、`BarSpec.startable` + `BarRail` 的三角、`models/timer.rs` 六字段 + `timer_service` 的 `settle/elapsed`。门：`pnpm check` 绿、`cargo test` **97 passed**、零告警。
+
+**要验（实机）**：第二个实例只弹提示且第一份不受影响；dev 与 release 两把锁互不相干；拖动手感与落盘顺序；取色时覆盖层压住柱体、吸管光标、点击不漏到下层、取完焦点回原窗口；框选跨两块屏且截图边界准确；`Ctrl+Alt+S` 仍可用；遮屏盖住所有屏；未开始/暂停时**起点刻度**那个尖朝右的三角在 2–6 vpx 下仍看得出是三角（它是柱上的一段，不是按钮，没有点击区）。
+
 
 1. **M2 剩下的持久化**（ADR-007）：**配置块与状态机都已完成**（七个 `timer_*` 命令 + `timer.config` / `timer.state` / `timer.today` 三个键）。剩下 SQLite 三表、`focus_sessions` 落每条 Session、`currentSessionId`、ADR-004 §10 的 7 项恢复测试（休眠 / 杀进程 / 改系统时间 / 跨天）。
    `timer.state` 与 `timer.today` 进库时键名不变，前端不用动。`todo.board` / `clock.board` 两个键同批搬（ADR-013 §4）。
 2. **装饰层 `frame`**：`edge-strip` 已随细条做完，`frame` 等真有模块需要时再实现。
 3. **应用设置还差的两项**（ADR-002 §2.5 暂不列）：打开数据目录（要 `opener` 能力）、恢复默认（只在真有人要求时加，它会一键抹掉调好的兜底宽度）。
 4. **`PanelView.vue` 拆分（1311 行）**：一个文件里塞了运行页 / 设置页 / 我的页 + 表单引擎 + 步进器 + 模板字符串解析 + 键盘处理。按页拆成三个 SFC + 一个 `usePanel` composable；`templateParts` / `inlineKey` 抽到 `modules/host/`。这是 JS 侧该承担的复杂度，拆完 Rust 一行不动（ADR-005 §4）。
+5. ~~截屏只抓主屏~~ **已修**（2026-11-26）：`capture_screen` 改用虚拟屏矩形，见 Q.3。
+
+**R. 2026-11-26 第二轮：起点刻度的三角 + 框选变成贴图** —— **已落地，等实机验**
+
+实机反馈带出来的两件事，加上一句"截图应该是贴图"。全部先改文档再改代码。
+
+1. **起点刻度的三角重画**（ADR-003 §2.2）：第一版塞进 `tickWidth`（默认 2 vpx）那一段，底 8、高 2，是几乎看不见的扁楔子；第二版改成 `aspect-ratio` + 13.4% 顶点，等边了，但三角压在柱头上、还盖住柱起点 6 vpx。现在三角宽 = 0.866 × 柱厚，起点刻度跟着变宽，**窗口在起点端多出一段同宽的透明区**（`BarLayout.lead`，随 `bar_set_layout` 上报，不落盘）——三角完整站在刻度里、尖顶着柱的起点，柱的长度与位置一像素不动。颜色 `--tick-start: var(--phase-focus)`（橙），离线退回刻度灰。
+2. **截屏入口合并成一个**（ADR-015 §2、§4）：`tool-shot` 窗口删掉（`ToolShotView.vue`、`TOOL_WINDOWS` 里的那条、能力文件、`shot_capture` 命令、前端 `captureShot` 一并删）。工具箱的「截屏」卡片点开就是框选；整屏只剩 `Ctrl+Alt+S`——那是键盘动作，不该要人先找窗口。
+3. **框选结果变成贴图**（ADR-015 §4.1）：抓下来的那一块不再直接进剪贴板/写盘，而是变成一个 `pin-N` 窗口——图是选区的物理像素、在选区原处，整张图可拖（`startDragging`），悬停出现三个按钮（复制 / 保存 / 关闭），可以反复截、同时存在多张。像素留在 `pin_service::Pins` 的内存里，`pin_image` 返回 `tauri::ipc::Response`（原始字节 → `ArrayBuffer`）给页面做 blob URL。
+4. **贴图的按钮挪到图外**（ADR-015 §4.1 / ADR-006 §2.1）：窗口 = 图 + 一条 24 CSS px 的**工具带**，三个按钮与「已复制 / 已保存」都放在带里，不再压截图内容。带默认在图上方，选区顶部离屏幕顶不够一条带时落到下方——判屏幕几何的是 Rust，页面先用新增的 `pin_layout` 问方向、排好版再报 `pin_ready`。
+5. **修掉双击确认的坏路径**（ADR-017 §4.2）：第一版每次 `pointerdown` 都清掉前端选区并把起点压成一点，双击得到两个 0 面积选区，`confirm` 永远拿不到矩形——实机表现就是"能框、按了没反应、面板也没消失"。现在确认交给真的 `dblclick`，Rust 记住上一次非空选区（`Session::last`）兜底。
+6. **失败可见**：抓帧失败、贴图窗口建不起来、两条去向都失败——一律 `shot:failed` 带文案回面板，不再只写日志。
+
+**门**：`pnpm check` 绿、`cargo check --release` 零告警。
+
+**要验（实机）**：起点三角在 2–6 vpx 下是不是真的读得出等边、橙色在深浅壁纸上都看得见、暂停时它有没有挡住断口、**尖是不是正好顶着柱根**、按下开始/暂停时柱有没有跟着变短或跳动（窗口在起点端长短，柱应当一动不动）；框选后贴图是否**严丝合缝盖在原位置**（混合 DPI 下也要对）、拖动跟手、三个按钮在**框外**的带里、选区贴着屏幕顶时带落到下方、复制能粘、保存落 `图片\Prismbar`、关掉后像素释放（**已知代价**：那条透明带仍然吃点击）；连截三张时三张都在、互不干扰；上一张贴图会不会被下一张截进去（现在是**会被截进去**，只有 1 px 边与悬停按钮会露出来）。
+
+**S. 2026-11-27：贴图出来慢（PNG 编码 + 主线程 + 取帧时机）** —— **已落地，等实机验**
+
+一句"截图后的窗口展示怎么这么慢"。量下来慢的不是窗口，是 **PNG 编码**：`png` 的默认档是 Adaptive 滤波器 + deflate level 6，一张 1200×800 要 1.16 秒、4K 要 9.8 秒（debug 下 1200×800 是 13.8 秒），而它正好卡在 `pin_ready` 之前——编码不完，窗口不显示。基准工程在 `tmp/pngbench.tmp/`（`cargo run --release` 可复跑，4K 那一档约 10 秒）。
+
+1. **贴图不再走 PNG**（ADR-015 §4.1）：新增 `color_service::encode_bmp`，把 `Capture` 的 BGRA 直接拼成 32 位 BMP——行序本来就是 `BI_RGB` 自下而上，拼 54 字节文件头即可，零编码。alpha 字节 BitBlt 不写（是 0），统一补满 `0xFF`，不把"能不能看见"寄托在解码器身上。`pin_image` 返回 BMP 字节，页面 blob 的 mime 改成 `image/bmp`。代价是 4 字节/像素（4K 约 32 MB），走原始 IPC 只是一次拷贝。
+2. **落盘 PNG 换快档**（ADR-015 §4）：`encode_png` 显式 `Compression::Fast`（fdeflate），4K 从 9.8 秒降到 0.27 秒，文件大约大五成。默认档那个数按"保存"等十秒不可接受。
+3. **三个命令离开主线程**（ADR-006 §2.1）：`pin_image` / `pin_copy` / `pin_save` 标 `async`（Tauri 的 `sync_threadpool`）。之前它们按默认在 IPC 那条线程（Windows 上是主线程消息循环）上同步跑完，那段时间整个应用不重绘。`pin_layout` / `pin_ready` / `pin_close` 保持同步。
+4. **框选取帧挪到压暗层露面之前**（ADR-017 §4.2）：`overlay` 打开时先藏柱体 / 面板 / 工具窗、等一帧、抓一整帧虚拟屏，然后才显示；确认时用 `color_service::crop` 从内存里裁，不再"藏一次 + `DwmFlush` + `BitBlt`"。`Session` 新增 `frozen`（原点 + 整帧）与 `hidden`（藏起来的窗口），`close_with` 统一恢复——成功、取消、失败三条路都走它，不会留下"面板再也不回来"。
+5. **裁剪越界直接报错**：虚拟屏在抓帧与确认之间变过（拔显示器、改分辨率）时报「选区超出了抓下来的那一帧」，不裁一块错位的图。
+
+**门**：`cargo test` 102 通过（新增 `crop` 两条 + BMP 一条）、`pnpm check` 绿。
+
+**要验（实机）**：框选后贴图是不是**几乎立刻**出现（release 应在 0.2 秒量级，dev 下也只是一次拷贝）；贴图内容对不对（BMP 若被解码器当透明就整张看不见，alpha 已补满）；顶部工具带与三个按钮位置不变；复制 / 保存仍可用且不卡界面（保存的 PNG 文件名与目录不变）；框选期间柱体与面板保持隐藏、取消后回来；`Ctrl+Alt+S` 仍走原时序（那条路没改）。
+
+**已知代价**：框选期间看到的是活的屏，交出去的是露面之前那一帧（相差约一到两帧）；那一帧一直占着整块虚拟屏的位图，确认或取消才释放。
+
+**T. 2026-11-28：贴图的标题栏与边框** —— **已落地，等实机验**
+
+实机回执：贴图上方是一条白边、按钮几乎看不见、截完的图没有边框，关闭图标带着圆圈显得小。
+
+1. **白边改成深色标题栏**（ADR-015 §4.1）：那条带原先是透明的，窗口本身不透明，漏出来的就是白底。现在 `.bar` 用 `--panel-bg` 铺满，**整条按住就能拖**（`startDragging`；按钮上 `pointerdown` 停传播，不然一按就开始拖窗口）。
+2. **按钮加宽、占满栏高**：16 × 16 → **30 × 24**（高 = 整条栏），贴右、无内边距、常驻可见——它现在是一条标题栏，按钮藏起来只剩一条黑边。分隔线用内阴影，不用 `border-left`（那会把 30 px 挤成 29 px）。
+3. **关闭图标只留叉**：去掉圆圈，叉的跨度从 6 px 放到 7.6 px（14 px 图标里）。
+4. **边框加上**：之前 `inset` 阴影挂在 `<img>` 上，实机看不到——`<img>` 是替换元素，图的内容画在背景与内阴影之上，边被盖住了。改成 `.pin::after` 一层 `inset: 0`、`pointer-events: none` 的覆盖层，1 px 框画在整个窗口上。
+
+**门**：`pnpm check` 绿、`cargo check --release` 零告警。
+
+**要验（实机）**：标题栏是不是深色、按住能不能拖、按钮悬停有没有反馈；三个按钮是否占满栏高、宽度够点；关闭只剩一个叉；图的四周有没有 1 px 框（深色与浅色壁纸各看一眼）；截图内容有没有被压到（栏在图外、框是覆盖层，图应当一像素不动）。
+
+**U. 2026-11-28：点「开始 / 暂停」卡死、edgewebview2 内存暴涨** —— **已修，未实机验**
+
+用户回执：面板点开始或暂停后界面卡住；内存接近 100%、CPU 中断 95%、`msedgewebview2` 900 MB 级。
+
+- **根因**：`BarView.vue` 的 `refreshColumns()` 与 `syncLayout()` 互相触发。前者在 `leadOf(columns) !== reportedLead` 时调 `syncLayout()`，后者**第一行**又调 `refreshColumns()`；而 `reportedLead` 在 `await bar_set_layout` **返回之后**才更新。开始 / 暂停让 `spec.startable` 翻转（未开始与暂停是三角、运行中是方块），起点让位在 0 与 ≈5 vpx 之间变，于是这两个函数在第一个 `await` 之前同步递归——每次还各跑一遍 `buildColumns`，一根调用栈直接压到溢出，每点一下堆一遍。
+- **为什么此前没暴露**：让位只在 `startable` 翻转时变；运行中每秒的 tick 让位恒定，1Hz 刷新不触发这条判定。
+- **改法**：拆成三个单向函数——`rebuildColumns()`（只重算，不做判定）、`syncLeadIfChanged()`（变了才报，且**正在报的那个值不算变**）、`refreshColumns()`（前两者）。`syncLayout()` 改调 `rebuildColumns()`，不再走会判定的入口；新增 `leadInFlight` 记在报中的让位，`finally` 清掉（上报失败时下一次事件还能重试）。
+- **门**：`pnpm check` 绿。**未启动应用**（用户要求：启动会拖垮 WorkBuddy）。
+- **要验**：连点开始 / 暂停十几次，界面不卡、任务管理器里 `msedgewebview2` 内存回落。
+
+**V. 2026-11-28：橙色三角不再顶动柱体，改成让位恒留** —— **已改，未实机验**
+
+用户回执：三角出现时会把整个柱体顶走；它该"自己往后退"。
+
+- **为什么会被顶走**：上一版的起点让位（`lead`）随 `startable` 翻转（暂停 / 未开始 > 0，运行中 0）。贴屏幕起点边、长度顶满时 `rect_with_lead` 的 clamp 兜不住那一段，窗口整体平移，柱跟着走。
+- **改法**：让位**恒留**。CSS 里起点段 `flex-basis` 恒取 `max(tickWidth, 0.866 × 柱厚)`，透明；实心起点刻度改画在这段的**内侧末端**（`::after`，贴着柱），有三角时让位（`display: none`）。`leadOf` 改判"字段在不在"（`spec.startable !== undefined`），不看它的值——后者正是随状态翻转的东西。
+- **结果**：开始 / 暂停**完全不改窗口几何**（`lead` 只随柱宽与 `tickWidth` 变），柱的长度与位置一个像素不动；三角只是填进本来就空着的段。
+- **代价**：柱的起点标记离屏幕起点边约 `0.866 × 柱厚 − tickWidth`（默认 2 vpx 厚的柱约 2–3 vpx）——这段以前是三角专用、运行中是 0，现在恒留。这是"三角不推柱"必须付的账。
+- **门**：`pnpm check` 绿。
+- **要验**：暂停 / 开始来回切，柱的起点与长度一动不动；运行中起点那个小缺口看不看得出来（四条边各看一眼）；调 `tickWidth` 与柱宽后让位跟着变，三角仍是等边。
+
+**W. 2026-11-28：1Hz 调度改成对齐整秒；5% CPU 的来源定位** —— **已改，未实机验**
+
+用户回执：番茄钟的计时应该按「到下一个整秒还有多久」排 `setTimeout`，不该是固定 1 秒；另外问 5% CPU 是否过高。
+
+- **改法（三处，同一件事）**：
+  - Rust 调度线程：`sleep(1000)` → `sleep_until_next_second()`（`lib.rs`），睡到墙上时钟的下一个整秒，多等 1 ms 防早到。
+  - `Clock`（`clock_service.rs`）：锚点定在**启动那一刻所在整秒的起点**（往回挪不到 1 秒），于是 `Clock::now()` 跨秒就是墙上时钟跨秒。不这么改，Rust 的"秒"与前端的"秒"恒差启动时那个小数位，整秒对齐也就只对齐了一半。顺带把 `unix_now()` 换成 `epoch_now() -> (秒, 秒内小数)`：**一次** SystemTime 读出两个量，两次读正好卡在边界时会得到"秒是上一秒、小数是下一秒"。
+  - 前端两处：`BarView.vue` 的 `setInterval(1000)`、`ClockPage.vue` 的 `setInterval(1000)` 都换成 `1001 - (Date.now() % 1000)` 的 `setTimeout` 自续。`clockBarNow()` 也改成只读一次 `Date.now()`。
+- **为什么固定 1 秒不行**：相位定在启动那一刻（可能每 .37 秒一跳），每轮还要多花上调度延迟——`setInterval` 与 `sleep` 都会累积漂移。整秒对齐后，"`Clock::now()` 跨秒 / `timer:tick` 发出 / 柱体推进"三件事落在同一刻，面板数字与柱体不再一秒里动两次、下一秒不动。
+- **5% CPU 的主嫌不是这两个定时器**（1Hz 回调是微秒级）。主嫌是 `.fill` 的 `transition: transform 1s linear`：填充每秒变一次，过渡正好也是 1 秒，于是合成器**永远在跑 60 fps**，一刻不停。这个窗口是全透明 + 始终置顶，DWM 每帧都要合成它。**可判伪**：计时停下来（没有柱在填充）时 CPU 应该掉到接近 0；若仍 5%，那就是别的东西，得重查。
+- **结论：去掉过渡，每秒跳一格**（用户 2026-11-28 定）。连带把"最小粒度一秒"落到全程序：
+  - `BarRail.vue` 的 `.fill` 去掉 `transition` 与 `will-change`。
+  - `MaskStage.vue` 的 4Hz（`setInterval(250)`）改成踩整秒自续的 `setTimeout`，去掉 `transition: width 0.25s`；并且**只在遮屏显示期间走**（覆盖层窗口预热后一直藏着，没显示就不该每秒醒）。
+  - 复查结果：`src/` 下**零 `transition` / `animation` / `@keyframes`**，周期性的定时器只剩三处 1Hz 整秒对齐（柱体、时钟页、遮屏）。其余 `setTimeout` 都是一次性的（启动补问、`app_ping` 补问、提示语 1.6 s、清空历史按两下 3 s），不是节拍。
+- **门**：`pnpm check` 绿、`pnpm build` 绿、`cargo check --all-targets` 零告警、`cargo test` 102 通过。
+- **要验**：空转 CPU 是否掉到接近 0（这是 5% 判伪的那条）；柱体每秒跳一格是否看得出台阶（25 分钟的番茄应该看不出）；遮屏倒计时与顶边进度线每秒动一次；面板倒计时与柱体在同一刻变。
+
+**X. 2026-11-28：柱体进度量化成 1% 台阶（100 步一根柱）** —— **已改，未实机验**
+
+用户回执：1 秒的粒度有时还是太短，应当取「周期的 1%，最小 1 秒」；并且"一旦开始柱子就画上 1 虚拟像素的进度，这样到 99% 也就是满了"。
+
+- **改法**：`barSpec.ts` 新增 `stepFill(v) = ceil(v × 100) / 100`，在 `clampSpec` 里替换 `clamp01`——那是所有柱（模块 spec、计时柱、占位柱）进渲染的唯一漏斗，挡在这儿下游不必各自节流。
+- **三条要求由 ceil 自动给出**：`0 → 0`（未开始是空柱）、`(0,1%] → 1%`（开跑第一秒就长一格）、`(99%,1] → 100%`（99% 即满）。代价是柱恒比真值多不到 1%，最后 1% 的时间柱已满而面板数字没归零（25 分钟番茄是最后 14 秒）。
+- **不用"加 1 px"**：那补固定 1 px，而 1% 的余量是 `0.01 × 柱长`，只有柱长 100 vpx 时才相等；柱拖到 200 vpx 后 99% 仍差 1 px 没满。比例台阶与柱长无关，40–970 vpx 都成立。
+- **降频只降绘制**：`timer:tick`、面板读数、遮屏倒计时仍是 1Hz（到了点判定与秒级读数的命）。柱体另加一道「视觉指纹」——`BarView.rebuildColumns` 比对 `visualKeyOf`（整体序列化，剔掉每秒都变的 `revision`），指纹没变就不换数组引用，Vue 连 diff 都不做。于是 25 分钟的柱 14 次重算里只有 1 次真的重画。
+- **踩过的坑**：`0.07 × 100 = 7.000000000000001`，不减 `1e-9` 会被 ceil 顶成 8%；`ceil(-1e-9)` 是 `-0`，所以 `0` 要单独返回。
+- **文档**：ADR-003 §2.5（台阶按比例、向上取整、代价、与指纹节流）、ADR-004 §8（"降频只降绘制"）、术语表 `fill.value` 条目、`AGENTS.md` 铁律 20 的表述。
+- **门**：`pnpm check` 绿、`pnpm build` 绿。**未启动应用**（用户要求：启动会拖垮 WorkBuddy）。
+- **要验**：25 分钟的番茄每到 15 秒长一格；一开跑柱就有一格、不是空的；看得到柱满格时面板还剩约 14 秒（这是有意的）；一天的计时柱 14 分钟才动一次是否觉得"卡住了"。
+
 
 ## 三、已知偏差与硬限制
 
@@ -158,7 +320,7 @@
 | 拖动激活 | 拖动与几何变更都用 `SetWindowPos(SWP_NOACTIVATE)` | 换回 Tauri 的 `set_position` 会把焦点抢走 |
 | 两处 3px 阈值 | 前端判点击、Rust 判是否搬窗口 | 同一口径写了两遍，改阈值时两处一起改 |
 | 模块注册表 | `demoModules.ts` 五个模块（`timer` / `todo` / `clock` / `calc` / `prefs`） | 没有插件与清单：加功能就在 `MODULES` 里加一条（ADR-002）；不是每个模块都有柱 |
-| 「我的」没有管理动作 | 不做（ADR-002 §2.4） | 没有插件就没有"我装了什么"；行结构与 `›` 已定稿 |
+| 「我的」可排序 | 拖三道杠把手，存 `modules.order` | 只影响切换条与列表；柱按声明序，两者解耦（ADR-002 §2.4） |
 | 没有设置页的行整行不可点 | `disabled` | 与 ADR-002 §2.4 一致：没有设置页就没有 `›` |
 | 兜底宽度只有当前边能改 | 存储按「屏幕 × 边」，UI 只编辑当前边 | V0.1 单屏，够用；多屏时再决定要不要在设置页选边 |
 | 开机启动只在 release 可用 | `cfg!(debug_assertions)` 判定 | dev 的 exe 在 `target/debug`，写进注册表会留下一个失效启动项 |
@@ -169,7 +331,7 @@
 | 没有 Session 记录 | `currentSessionId` 恒为 null，不进 `focus_sessions` | 统计（M6）与"每轮都留痕"都要它；SQLite 三表落地时补 |
 | `timer:completed` 事件暂不发 | 阶段切换只发 state-changed + phase-changed | 它属于统计口径（M6），那时与 `focus_sessions` 一起接 |
 | 运行页由宿主内渲染 | `runPage.kind` 为 `timer` / `todo` / `clock` / `calc`；番茄钟模板在 `PanelView.vue`，另三页在 `components/panel/` | 宿主只认 `kind` 不认 id；加页面 = 加一个 `kind` 分支 + 一个组件 |
-| 待办与计时还在 `settings.json` | `todo.board` / `clock.board` 两个键，整份 JSON 覆盖写 | M2 建库时搬进 `todos` / `clocks` 表，键名不变（ADR-007 §3）；现在建表等于替还没定的统计口径先定形状 |
+| 待办与计时还在 `prismbar.json` | `todo.board` / `clock.board` 两个键，整份 JSON 覆盖写 | M2 建库时搬进 `todos` / `clocks` 表，键名不变（ADR-007 §3）；现在建表等于替还没定的统计口径先定形状 |
 | 设置页的配置由宿主代读代写 | `ModuleSettingsPage.config` 是宿主内的两个函数（`getTimerConfig` / `updateTimerConfig`） | 只有内置模块，直接调 `timer_*` 命令；`items` 声明与这两个函数分开，以后换实现不动声明 |
 | 吃掉屏幕边缘 2 vpx | 主动接受，可关 | 兜底宽度可设到 0（那条柱直接不画）；位置选择交给用户 |
 
@@ -178,7 +340,7 @@
 1. 并列上限 4 条是否合适？取决于真实模块数。
 2. `length` 默认 90 vpx 是否偏短？需要真实用一轮。
 3. `ui.scale` 与 `length` 两个旋钮都能改变视觉大小，用户可能觉得重复。是否把 `length` 收进"柱体"设置、`ui.scale` 收进"外观"设置？
-4. 要不要加**单实例保护**？曾出现两个 `prismbar.exe` 同时跑（Vite 端口冲突后留下的进程），两个实例会抢同一个 `settings.json` 与同一条边。
+4. ~~要不要加**单实例保护**？~~ **已做**（ADR-016，2026-11-26）：`prismbar.lock` 独占句柄，第二个实例只提示。
 5. 横向贴边（上/下边）时，点中位置容易落在最外那条柱上。合并成应用设置后"点开设置"不再算意外，但"想点番茄钟却开了设置"仍是真风险，等真实用一轮看要不要把它从命中里排掉。
 6. 置顶重申要不要给"全屏时让位"的反向偏好？它需要全屏检测（SetWinEventHook 不够，要判前台窗口是否覆盖整块屏），属 M4 的范围。
 

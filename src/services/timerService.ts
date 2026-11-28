@@ -1,28 +1,24 @@
 import { invoke } from '@tauri-apps/api/core'
 
 /**
- * 计时状态（ADR-004 §2）。前端**只渲染这里的值**，不缓 `deadlineAt` 做倒计时，
- * 也不自己算 `elapsed / total`——三个派生量由 Rust 在出口算好（§7）。
+ * 计时状态（ADR-004 §2）。前端**只渲染这里的值**，不缓任何时刻做倒计时，
+ * 也不自己算 `elapsed / total`——派生量由 Rust 在出口算好（§7）。
  *
- * 注意它与**落盘**的 `TimerState` 不是同一个结构：落盘只有时刻 / 计数 / id，
- * 没有一个会随时间变化的值；这里多出来的 `totalSeconds` / `elapsedSeconds` /
- * `remainingSeconds` / `fill` 全部是出口现算的派生量，不写盘。
+ * 注意它与**落盘**的 `TimerState` 不是同一个结构：落盘是 `phase` / `total` /
+ * `lastStart` / `accumulated` / `completedFocusRounds` / `currentSessionId` 六个字段，
+ * 没有一个会随时间流逝而变化。这里的 `status` 是派生的（`total == 0` /
+ * `lastStart` 有值 / 其余），`totalSeconds` 以下全是出口现算的派生量，都不写盘。
  */
 export type TimerPhase = 'focus' | 'short_break' | 'long_break'
 export type TimerStatus = 'idle' | 'running' | 'paused'
 
 export interface TimerView {
+  /** 派生量：没开始 / 在跑 / 停着。界面不区分"没开始"与"暂停"（ADR-004 §2.1） */
   status: TimerStatus
   phase: TimerPhase
-  /** UTC 秒；已过 0 秒对应的墙上时刻（暂停后随冻结时长平移），`idle` 时为 null */
-  startedAt: number | null
-  /** UTC 秒；本阶段到期的时刻，是唯一的时间承诺 */
-  deadlineAt: number | null
-  /** UTC 秒；暂停冻结的那一刻，其余为 null */
-  pausedAt: number | null
   /** 本轮累计完整走完的专注数 */
   completedFocusRounds: number
-  /** 以下四项是派生量：Rust 出口现算，前端不得自己推 */
+  /** 以下五项是派生量：Rust 出口现算，前端不得自己推 */
   totalSeconds: number
   elapsedSeconds: number
   remainingSeconds: number

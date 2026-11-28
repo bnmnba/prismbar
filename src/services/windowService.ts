@@ -20,7 +20,10 @@ export const pointerDown = (button: 'left' | 'right') =>
   invoke<void>('window_pointer_down', { button })
 
 /**
- * 告诉宿主当前有几条柱、各多宽。窗口厚度（`Σ 柱宽`）由 Rust 派生后重设窗口，
- * 返回夹过之后的布局——柱宽越界时以返回值为准（ADR-011 §2.3）。
+ * 告诉宿主当前有几条柱、各多宽、起点要留多长的透明区。
+ *
+ * 窗口厚度（`Σ 柱宽 + 让位`）由 Rust 派生后重设窗口，返回夹过之后的布局——
+ * 宽度或让位越界时以返回值为准（ADR-011 §2.3 / ADR-003 §2.2）。
  */
-export const setLayout = (widths: number[]) => invoke<BarLayout>('bar_set_layout', { widths })
+export const setLayout = (widths: number[], lead: number) =>
+  invoke<BarLayout>('bar_set_layout', { widths, lead })

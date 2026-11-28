@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "彩虹柱柱窗口、面板窗口与遮屏窗口的最小权限集",
-  "windows": ["bar", "panel", "mask"],
+  "description": "彩虹柱柱窗口、面板窗口、覆盖层窗口、工具窗口与贴图窗口的最小权限集",
+  "windows": ["bar", "panel", "overlay", "tool-color", "pin-*"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

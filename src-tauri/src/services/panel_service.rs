@@ -70,6 +70,11 @@ pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(|e| format!("创建面板窗口失败：{e}"))?;
 
+    // 截屏时面板要"立刻不见"，不能留一段淡出残影（见 window_service::disable_transitions）。
+    if let Err(error) = window_service::disable_transitions(&window) {
+        eprintln!("[prismbar] {error}");
+    }
+
     Ok(window)
 }
 
@@ -77,18 +82,34 @@ pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
 ///
 /// 位置每次打开都重算：柱体可能刚被拖到别的边，尺寸也可能因柱数变化过。
 pub fn place(app: &AppHandle, edge: Edge, ui_scale: f64) -> Result<(), String> {
+    let panel = existing(app).ok_or_else(|| "面板窗口不存在".to_string())?;
+
+    place_window(&panel, app, edge, ui_scale, PANEL_W_VPX, PANEL_H_VPX)
+}
+
+/// 把一个「贴着柱体的浮层窗口」摆到柱体内侧（面板与工具窗口共用这一条几何）。
+///
+/// 变化的只有尺寸：面板 360×480，工具窗口各有自己的宽高。位置规则、夹取、间距
+/// 都只写在这里——加一个工具不该重新推一遍贴边方向。
+pub fn place_window(
+    window: &WebviewWindow,
+    app: &AppHandle,
+    edge: Edge,
+    ui_scale: f64,
+    width_vpx: f64,
+    height_vpx: f64,
+) -> Result<(), String> {
     let bar = app
         .get_webview_window("bar")
         .ok_or_else(|| "柱窗口不存在".to_string())?;
-    let panel = existing(app).ok_or_else(|| "面板窗口不存在".to_string())?;
 
     let (screen, dpr) = anchor_service::monitor_rect(&bar)?;
     let k = panel_factor(dpr, ui_scale);
 
     let max_width = (screen.width as f64 * PANEL_MAX_RATIO).round() as i32;
     let max_height = (screen.height as f64 * PANEL_MAX_RATIO).round() as i32;
-    let width = ((PANEL_W_VPX * k).round() as i32).min(max_width).max(1);
-    let height = ((PANEL_H_VPX * k).round() as i32).min(max_height).max(1);
+    let width = ((width_vpx * k).round() as i32).min(max_width).max(1);
+    let height = ((height_vpx * k).round() as i32).min(max_height).max(1);
     let gap = (PANEL_GAP_VPX * k).round() as i32;
 
     let bar_pos = bar
@@ -101,7 +122,7 @@ pub fn place(app: &AppHandle, edge: Edge, ui_scale: f64) -> Result<(), String> {
     let (bx, by) = (bar_pos.x, bar_pos.y);
     let (bw, bh) = (bar_size.width as i32, bar_size.height as i32);
 
-    // 面板总是出现在柱体朝屏幕内侧的那一边，且与柱体顶端对齐
+    // 浮层总是出现在柱体朝屏幕内侧的那一边，且与柱体顶端对齐
     let (raw_x, raw_y) = match edge {
         Edge::Right => (bx - width - gap, by),
         Edge::Left => (bx + bw + gap, by),
@@ -112,10 +133,10 @@ pub fn place(app: &AppHandle, edge: Edge, ui_scale: f64) -> Result<(), String> {
     let x = raw_x.clamp(screen.x, (screen.x + screen.width - width).max(screen.x));
     let y = raw_y.clamp(screen.y, (screen.y + screen.height - height).max(screen.y));
 
-    // 走原始 SetWindowPos：面板此时还没显示，不能让它顺手抢焦点；
+    // 走原始 SetWindowPos：窗口此时还没显示，不能让它顺手抢焦点；
     // 激活由随后的 show + set_focus 负责，顺序不能颠倒。
     window_service::set_rect_no_activate(
-        &panel,
+        window,
         Rect {
             x,
             y,

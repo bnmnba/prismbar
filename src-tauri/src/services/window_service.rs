@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::WebviewWindow;
 
 use crate::models::anchor::Rect;
@@ -69,6 +69,228 @@ pub fn make_non_activating(window: &WebviewWindow) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn make_non_activating(_window: &WebviewWindow) -> Result<(), String> {
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 虚拟屏：覆盖层、框选取帧、全屏截屏、遮屏四处共用同一个矩形（ADR-017 §7）
+// ---------------------------------------------------------------------------
+
+/// 所有显示器合成的矩形，物理像素，原点通常在左上那块屏的左上角（可以是负数）。
+///
+/// 不用"主屏 + `SM_CXSCREEN`"：双屏机器上那只是主屏，副屏整个丢失（ADR-017 §7 修的就是这个）。
+#[cfg(windows)]
+pub fn virtual_screen_rect() -> Result<Rect, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+
+    // SAFETY: 全是纯查询；虚拟屏尺寸不会为负（没有显示器时是 0，下面拦掉）。
+    let (x, y, width, height) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+
+    if width <= 0 || height <= 0 {
+        return Err("读不到虚拟屏尺寸".to_string());
+    }
+
+    Ok(Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn virtual_screen_rect() -> Result<Rect, String> {
+    Err("虚拟屏矩形目前只在 Windows 上实现".to_string())
+}
+
+/// 系统光标的全局物理坐标。
+///
+/// 覆盖层的所有坐标都从这里来，前端只报"什么时候按下了/移动了"（ADR-017 §3）：
+/// DOM 坐标在混合 DPI 下必然算错，Win32 的坐标不会。
+#[cfg(windows)]
+pub fn cursor_position() -> Result<(i32, i32), String> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut point: POINT = unsafe { std::mem::zeroed() };
+    // SAFETY: point 是本函数的局部变量，GetCursorPos 只写它。
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return Err("读不到光标位置".to_string());
+    }
+
+    Ok((point.x, point.y))
+}
+
+#[cfg(not(windows))]
+pub fn cursor_position() -> Result<(i32, i32), String> {
+    Err("读取光标位置目前只在 Windows 上实现".to_string())
+}
+
+/// 覆盖层是否正压在屏幕上（ADR-017 §5.2）。
+///
+/// 柱体的置顶重申读它：覆盖层与柱体都是 TOPMOST，覆盖层打开会触发前台变化，
+/// 如果柱体这时重申置顶，它就会浮到取色/框选层上面——表现为那一小块取不到、
+/// 框选时柱体可见。跳过比"每次把覆盖层再顶一次"稳：后者会变成两个窗口互相置顶。
+static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_overlay_open(open: bool) {
+    OVERLAY_OPEN.store(open, Ordering::SeqCst);
+}
+
+pub fn overlay_open() -> bool {
+    OVERLAY_OPEN.load(Ordering::SeqCst)
+}
+
+/// 把前台还给某个窗口（覆盖层收起时用）。
+///
+/// 只收原始句柄：它是"拉起覆盖层之前"记下的窗口，可能已经被关掉了，
+/// 那时 `SetForegroundWindow` 会静默失败——那正是想要的结果，不报错。
+#[cfg(windows)]
+pub fn restore_foreground(raw: isize) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    };
+
+    if raw == 0 {
+        return;
+    }
+    let target: HWND = raw as HWND;
+
+    // SAFETY: 句柄先判有效性；AttachThreadInput 前后成对，理由同 bring_to_front（前台锁）。
+    unsafe {
+        if IsWindow(target) == 0 {
+            return;
+        }
+
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        let current = GetCurrentThreadId();
+        let attached = foreground_thread != 0 && foreground_thread != current;
+
+        if attached {
+            AttachThreadInput(foreground_thread, current, 1);
+        }
+        SetForegroundWindow(target);
+        if attached {
+            AttachThreadInput(foreground_thread, current, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_foreground(_raw: isize) {}
+
+/// 当前前台窗口的原始句柄；没有就是 0。
+#[cfg(windows)]
+pub fn foreground_raw() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    // SAFETY: 纯查询。
+    unsafe { GetForegroundWindow() as isize }
+}
+
+#[cfg(not(windows))]
+pub fn foreground_raw() -> isize {
+    0
+}
+
+/// 关掉这个窗口的过渡动画（淡入淡出、最小化/还原动画）。
+///
+/// 取色与截屏都靠"先藏起自己、再抓屏"：窗口是走 DWM 淡出消失的，`ShowWindow(SW_HIDE)`
+/// 之后那 150~200 ms 里它仍以半透明状态留在屏幕上，抓到的图里就有它的残影（实测：
+/// 截屏 PNG 右侧能看到一个幽灵般的截屏窗口）。关掉这条过渡，隐藏才是"下一帧就不见了"。
+///
+/// 失败不算错：动画关不掉时只是回到原来的时序问题，由 `flush_composition` 与
+/// 稍长的等待兜着。
+#[cfg(windows)]
+pub fn disable_transitions(window: &WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+
+    let hwnd: windows_sys::Win32::Foundation::HWND = window
+        .hwnd()
+        .map_err(|e| format!("取窗口句柄失败：{e}"))?
+        .0;
+
+    let disabled: i32 = 1;
+    // SAFETY: hwnd 是活窗口句柄；只读这一个 i32，长度与类型一致。
+    let hr = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            &disabled as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+
+    // 返回的是 HRESULT：0 = S_OK。
+    if hr != 0 {
+        return Err(format!("关闭窗口过渡动画失败：HRESULT {hr:#x}"));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn disable_transitions(_window: &WebviewWindow) -> Result<(), String> {
+    Ok(())
+}
+
+/// 等合成器把当前这一帧真正画出来。
+///
+/// `DwmFlush` 阻塞到下一次合成完成。藏起窗口之后调用它，抓屏读到的就是"藏好之后"的桌面，
+/// 而不是合成前的最后一帧。只用 `sleep` 定不住的正是这一点：睡多久都是猜。
+#[cfg(windows)]
+pub fn flush_composition() {
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+
+    // SAFETY: 无参数、无副作用，返回值（时间戳/错误）这里不需要。
+    unsafe {
+        DwmFlush();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn flush_composition() {}
+
+/// 兜底显示：`delay` 之后柱窗口还没出来，就按当前几何显示一次。
+///
+/// 正常路径**不是**这里：柱窗口由第一次 `bar_set_layout` 显示（见 `commands::bar`）。
+/// 启动时的默认布局只有一条柱（3 vpx），以 ui.scale 1.3 算窗口约 4px 高，而柱条两端的
+/// 起止刻度各 3.9px 就把它吃满——`.columns` 被压成 0 高，看上去是"柱全都没了"。
+/// 先按正确厚度摆好再露面，比"早出现一秒"重要（ADR-003 §2.6）。
+///
+/// 这条兜底只管前端没能上报的情况（WebView2 起不来、页面挂了）：那时柱体仍该出现，
+/// 代价是那一帧厚度停在默认值。隐藏窗口里 WebView2 照常加载并执行 JS，所以正常路径
+/// 在几百毫秒内就会把窗口显示出来，兜底不会抢在它前面。
+pub fn show_when_ready(window: WebviewWindow, delay: std::time::Duration) {
+    std::thread::Builder::new()
+        .name("bar-fallback-show".to_string())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            if is_visible(&window) {
+                return;
+            }
+            if let Err(error) = window.show() {
+                eprintln!("[prismbar] 兜底显示柱窗口失败：{error}");
+            }
+        })
+        .map(|_| ())
+        .unwrap_or_else(|error| eprintln!("[prismbar] 启动兜底显示线程失败：{error}"));
 }
 
 /// 一次性改尺寸与位置，**且不激活窗口**。
@@ -199,6 +421,33 @@ pub fn hide_forced(window: &WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| format!("收起窗口失败：{e}"))
 }
 
+/// 直接对窗口句柄调 `ShowWindow(SW_SHOWNOACTIVATE)`：显示，但**不抢前台**。
+///
+/// 与 `hide_forced` 成对使用：取色与截屏要临时藏起柱窗口，回来时不能让焦点跳到一条 3 px
+/// 的边上——`WebviewWindow::show()` 走的是 `SW_SHOW`，会把前台抢过来。
+#[cfg(windows)]
+pub fn show_forced(window: &WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+
+    let hwnd: HWND = window
+        .hwnd()
+        .map_err(|e| format!("取窗口句柄失败：{e}"))?
+        .0;
+
+    // SAFETY: hwnd 是活窗口句柄；只改可见性，显式要求不激活。
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn show_forced(window: &WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| format!("显示窗口失败：{e}"))
+}
+
 /// 窗口在系统层面是否可见。
 ///
 /// 不用 Tauri 的 `is_visible()`：它读的是运行时的缓存标志，实测 `show()` 之后仍返回 false，
@@ -308,7 +557,101 @@ pub fn bring_to_front(window: &WebviewWindow) -> Result<(), String> {
 
     window
         .set_focus()
-        .map_err(|e| format!("聚焦面板失败：{e}"))
+        .map_err(|e| format!("聚焦面板失败：{e}"))?;
+
+    // 前台拿回来了，焦点却还停在外层窗口上——这一层不补，第一下点击会被
+    // "激活内层子窗口"吃掉（见 focus_webview 的注释）。
+    focus_webview(hwnd);
+
+    Ok(())
+}
+
+/// 把键盘焦点交给 WebView2 的内层子窗口。
+///
+/// **只把顶层窗口设成前台是不够的**：焦点得落在 WebView2 那一层，页面才收得到输入。
+/// 焦点停在外层 `HWND` 时，用户的第一下点击被系统用来"激活子窗口"，页面一个事件都收不到——
+/// 实测面板弹出后第一下点页签不切页、同一位置点第二下才切（此时 `GetForegroundWindow`
+/// 已经是面板，所以不是"窗口没到前台"）。
+///
+/// 子窗口按类名找：WebView2 的宿主类名是 `Chrome_WidgetWin_*`，渲染进程那层是
+/// `Chrome_RenderWidgetHost*`，两者都收——焦点落在哪一层由 Chromium 自己决定，
+/// 这里只负责把它送进去。
+#[cfg(windows)]
+fn focus_webview(root: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    // SetFocus 在 windows-sys 里挂在 `Input::KeyboardAndMouse` 下（与 Win32 头文件的归属不同）。
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    let Some(child) = webview_child(root) else {
+        return;
+    };
+
+    // SAFETY: 句柄来自活窗口的子树；AttachThreadInput 前后成对，SetFocus 只改焦点。
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        let current = GetCurrentThreadId();
+        let attached = foreground_thread != 0 && foreground_thread != current;
+
+        // 同一个输入队列里才允许改别家窗口的焦点，理由与 bring_to_front 相同。
+        if attached {
+            AttachThreadInput(foreground_thread, current, 1);
+        }
+        SetFocus(child);
+        if attached {
+            AttachThreadInput(foreground_thread, current, 0);
+        }
+    }
+}
+
+/// 沿子窗口链表找 WebView2 的内层窗口。找不到就返回 `None`（调用方什么也不做）。
+#[cfg(windows)]
+fn webview_child(
+    root: windows_sys::Win32::Foundation::HWND,
+) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW};
+
+    // 只看头几层：WebView2 的子树很小，多转几圈也不会更准。
+    const MAX_STEPS: usize = 16;
+
+    // SAFETY: root 是活窗口句柄，子窗口链表由系统维护。
+    let mut child = unsafe {
+        FindWindowExW(
+            root,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    let mut steps = 0;
+
+    while !child.is_null() && steps < MAX_STEPS {
+        steps += 1;
+
+        let mut buffer = [0u16; 128];
+        // SAFETY: buffer 是本函数的局部数组，长度与指针一同传入。
+        let len = unsafe { GetClassNameW(child, buffer.as_mut_ptr(), buffer.len() as i32) };
+        if len > 0 {
+            let name = String::from_utf16_lossy(&buffer[..len as usize]);
+            if name.starts_with("Chrome_WidgetWin") || name.starts_with("Chrome_RenderWidgetHost") {
+                return Some(child);
+            }
+        }
+
+        // SAFETY: 同上；child 作为"从哪个之后继续找"的游标。
+        child = unsafe {
+            FindWindowExW(root, child, std::ptr::null(), std::ptr::null())
+        };
+    }
+
+    None
 }
 
 #[cfg(not(windows))]
@@ -667,6 +1010,12 @@ fn reassert_topmost() {
     if raw == 0 {
         return;
     }
+
+    // 覆盖层在屏上时不重申：它也是 TOPMOST，而且刚抢了前台，正是"被压住"的判据成立时
+    if overlay_open() {
+        return;
+    }
+
     let bar = raw as HWND;
 
     // SAFETY: bar 是启动时记下的活窗口句柄。

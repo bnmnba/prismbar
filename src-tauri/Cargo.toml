@@ -20,11 +20,21 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# 截屏存 PNG。`png` 本来就在依赖树里（tauri-build 的 ico 在用），不多引一份代码；
+# 自己拼 zlib 只会把"任何程序都打得开的 PNG"换成自己维护的格式（ADR-005 §1、ADR-015 §4）。
+png = "0.18"
+
 # 只为一件事：接管柱窗口过程，让点击不抢焦点；置顶重申用前台事件钩子；
-# 今日番茄数要本地日期（GetLocalTime 取用户所在时区的"今天"）。
+# 今日番茄数要本地日期（GetLocalTime 取用户所在时区的"今天"）；
+# 取色与截屏要抓屏（GDI）并写剪贴板（DataExchange / Memory），截屏快捷键要 RegisterHotKey；
+# 截屏要关掉窗口的隐藏淡出动画并等合成器吐一帧（Dwm），否则图里会留下半透明的窗口残影。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

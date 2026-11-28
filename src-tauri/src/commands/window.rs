@@ -24,10 +24,12 @@ pub struct PointerEvent {
     pub y: i32,
 }
 
-/// 当前几何的三个输入。厚度与应用缩放都不在锚点里（ADR-011 §3）。
+/// 当前几何的四个输入。厚度、起点让位与应用缩放都不在锚点里（ADR-011 §3）。
 pub(crate) struct Geometry {
     pub anchor: WindowAnchor,
     pub thickness_vpx: f64,
+    /// 起点让位（vpx）：窗口沿边在起点端多长出的那段透明区，三角站在那里（ADR-003 §2.2）。
+    pub lead_vpx: f64,
     pub ui_scale: f64,
 }
 
@@ -46,6 +48,7 @@ pub(crate) fn geometry(app: &AppHandle) -> Result<Geometry, String> {
     Ok(Geometry {
         anchor: store.anchor().unwrap_or_default(),
         thickness_vpx: layout.thickness_vpx(),
+        lead_vpx: layout.lead_vpx(),
         ui_scale: store.ui_scale(),
     })
 }
@@ -57,7 +60,13 @@ pub(crate) fn apply_with(
     anchor: &WindowAnchor,
 ) -> Result<(), String> {
     let geometry = geometry(app)?;
-    anchor_service::apply(window, anchor, geometry.thickness_vpx, geometry.ui_scale)?;
+    anchor_service::apply(
+        window,
+        anchor,
+        geometry.thickness_vpx,
+        geometry.ui_scale,
+        geometry.lead_vpx,
+    )?;
     Ok(())
 }
 
@@ -159,6 +168,7 @@ fn snap_and_persist(window: &WebviewWindow, app: &AppHandle) -> Result<WindowAnc
         &geometry.anchor,
         geometry.thickness_vpx,
         geometry.ui_scale,
+        geometry.lead_vpx,
     )?;
 
     let mut store = settings

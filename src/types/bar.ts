@@ -36,6 +36,11 @@ export interface BarSpec {
   layers: BarLayer[]
   phase: TimerPhase
   paused: boolean
+  /**
+   * 现在按一下就会开始/继续（未开始或暂停）。宿主据此把**起点刻度**画成尖朝内的三角，
+   * 表示进度将从这里开始增长。与 `paused` 分开：`paused` 决定填充色，这个决定刻度形状。
+   */
+  startable?: boolean
   /** 单调递增；未变化时宿主可丢弃（4Hz 限流用）。 */
   revision: number
 }

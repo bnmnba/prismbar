@@ -17,6 +17,21 @@ const props = defineProps<{
 const vertical = computed(() => isVerticalEdge(props.edge))
 
 /**
+ * 有没有哪条柱处于"按一下就走"的状态（未开始 / 暂停）。
+ * 起点刻度是**整条边条共用的一段**，所以只要有一条柱是，整段就画成三角。
+ */
+const startable = computed(() => props.columns.some((column) => column.spec.startable === true))
+
+/**
+ * 柱条总厚度（vpx）：Σ 各柱宽度。起点三角沿柱轴占 `0.866 ×` 这个值——
+ * 等边的底就是柱厚，高必然是底的 0.866 倍（ADR-003 §2.2）。
+ *
+ * 只用于三角的几何，不参与窗口尺寸：窗口厚度由 Rust 按 `round(Σ × scale × dpr)` 算，
+ * 这里取同一组柱宽，差不到 1 px 不影响三角。
+ */
+const thickness = computed(() => props.columns.reduce((sum, column) => sum + column.width, 0))
+
+/**
  * 按下就把指针交给 Rust：之后拖动、松手吸附、以及「没移动就算点击」都在那边判定。
  *
  * 这里只做一件事——把左右键区分开。判定结果通过 `bar:pointer` 回来，
@@ -35,12 +50,15 @@ function onPointerDown(event: PointerEvent) {
   <div
     class="rail"
     :class="[vertical ? 'is-vertical' : 'is-horizontal', `is-${edge}`, { 'is-offline': offline }]"
-    :style="{ '--tick-width': String(tickWidth) }"
+    :style="{
+      '--tick-width': String(tickWidth),
+      '--rail-thickness': String(thickness),
+    }"
     @pointerdown="onPointerDown"
     @contextmenu.prevent
   >
     <!-- 起点刻度（竖向在下 / 横向在左），DOM 里永远是第一个 -->
-    <div class="tick" />
+    <div class="tick" :class="{ 'is-startable': startable }" />
 
     <div class="columns">
       <div
@@ -97,7 +115,7 @@ function onPointerDown(event: PointerEvent) {
   flex-direction: row;
 }
 
-/* 起点 / 终点刻度：低亮度实心块，跨满整条边条的厚度 */
+/* 起点 / 终点刻度：不透明实心块，跨满整条边条的厚度（ADR-003 §2.2） */
 .is-vertical .tick {
   flex: 0 0 calc(var(--tick-width) * var(--vpx));
   width: 100%;
@@ -107,6 +125,91 @@ function onPointerDown(event: PointerEvent) {
 .is-horizontal .tick {
   flex: 0 0 calc(var(--tick-width) * var(--vpx));
   height: 100%;
+  background: var(--tick-fill);
+}
+
+/*
+ * 起点段**恒占**三角要的那段长度，与此刻有没有三角无关。
+ *
+ * 三角沿柱轴要 0.866 × 柱厚，比刻度段（`tickWidth`，默认 2 vpx）宽一倍多。这段差额
+ * 以前是"有三角才留"，于是三角一出现就把柱顶走 `0.866 × 柱厚 − tickWidth`；贴屏幕边、
+ * 长度顶满时 clamp 兜不住，整个窗口跟着平移——实机看到的就是"橙色三角出现，柱体被顶着动"。
+ *
+ * 现在这段永远留着，三角只是填进本来就空着的地方：**三角谦让在柱的起点之外，
+ * 柱的长度与位置一个像素不动**，开始 / 暂停也不再改窗口几何（ADR-003 §2.2）。
+ *
+ * 实心刻度画在这一段的**内侧末端**（贴着柱的起点），所以有没有三角，刻度都跟着柱，
+ * 而不是被留在屏幕边角、和柱之间空一段。
+ */
+.tick:first-child {
+  position: relative;
+  flex-basis: max(
+    calc(var(--tick-width) * var(--vpx)),
+    calc(var(--rail-thickness) * var(--vpx) * 0.866)
+  );
+  background: transparent;
+}
+
+/* 实心起点刻度：贴柱那一侧（内侧末端） */
+.tick:first-child::after {
+  content: '';
+  position: absolute;
+  background: var(--tick-fill);
+}
+
+.is-horizontal .tick:first-child::after {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: calc(var(--tick-width) * var(--vpx));
+}
+
+.is-vertical .tick:first-child::after {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(var(--tick-width) * var(--vpx));
+}
+
+/* 有三角时实心刻度让位：那一刻它就是起点的标记 */
+.tick:first-child.is-startable::after {
+  display: none;
+}
+
+/*
+ * 未开始 / 暂停：起点段里画**橙色的等边三角**，尖朝进度增长的方向
+ * （竖向起点在屏幕下方 → 尖朝上；横向起点在左 → 尖朝右）。
+ *
+ * 等边的条件是 高 = 底 × 0.866，底取柱厚（不铺满柱厚，三角就比柱子窄，读不出"从这里长"）。
+ * 三角贴柱那一侧、尖顶着柱的起点，底贴着段的起点边缘：读到的是"柱从三角尖长出来"，
+ * 而不是"三角压在柱头上"。这段空间是常留的（见上一条），所以三角出现与消失都不动柱。
+ */
+.tick:first-child.is-startable::before {
+  content: '';
+  position: absolute;
+  background: var(--tick-start);
+}
+
+/* 横向：尖朝右，贴刻度右端（柱在右边） */
+.is-horizontal .tick:first-child.is-startable::before {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: calc(var(--rail-thickness) * var(--vpx) * 0.866);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+/* 竖向：尖朝上，贴刻度顶端（柱在上边） */
+.is-vertical .tick:first-child.is-startable::before {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(var(--rail-thickness) * var(--vpx) * 0.866);
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+/* 离线（IPC 断开）：按了也不会动，橙色会骗人，退回刻度灰（同 ADR-003 §2.2 离线态） */
+.rail.is-offline .tick:first-child.is-startable::before {
   background: var(--tick-fill);
 }
 
@@ -169,14 +272,20 @@ function onPointerDown(event: PointerEvent) {
   flex-grow: 1;
 }
 
-/* 填充长 = 已过比例：只动 transform，不触发布局（ADR-001 §3 R3） */
+/*
+ * 填充长 = 已过比例：只动 transform，不触发布局（ADR-001 §3 R3）。
+ *
+ * **不加 transition**（2026-11-28）：填充每秒变一次，1 秒的线性过渡于是首尾相接，
+ * 合成器一刻不停地跑 60 fps——这个窗口是全透明 + 始终置顶的，DWM 每帧都得重新合成它，
+ * 空转就吃掉 5% CPU。而它换来的那点平滑在细柱上根本看不见：25 分钟的番茄在 1080 的边上
+ * 每秒只走 0.7 px，跳一格与平滑爬行是同一个观感。所以按"最小粒度一秒、每秒动一下"
+ * 直接跳。（也去掉了 `will-change`：没有动画要提前建层，留着只是常驻一张纹理。）
+ */
 .fill {
   position: absolute;
   inset: 0;
   transform: scaleY(var(--fill));
   transform-origin: bottom;
-  transition: transform 1s linear;
-  will-change: transform;
 }
 
 .is-horizontal .fill {

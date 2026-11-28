@@ -21,6 +21,12 @@ const TIMER_TODAY_KEY: &str = "timer.today";
 const TODO_BOARD_KEY: &str = "todo.board";
 /// 计时整份（条目 + 哪条上柱）。ADR-013。
 const CLOCK_BOARD_KEY: &str = "clock.board";
+/// 用户拖出来的模块顺序（id 数组）。只影响切换条与「我的」列表，不碰柱体（ADR-002 §2.4）。
+///
+/// **不写默认值**：键不存在与"按声明序"是同一个结果，写一份下来只会多一份要跟着
+/// `MODULES` 改的数据。归一化（丢未知 id、补缺失 id）在前端做——模块清单只在 `MODULES` 里，
+/// Rust 不认识模块 id（铁律 19）。
+const MODULES_ORDER_KEY: &str = "modules.order";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -46,31 +52,38 @@ pub const GUARD_WIDTH_DEFAULT: f64 = 2.0;
 pub const GUARD_WIDTH_MIN: f64 = 0.0;
 pub const GUARD_WIDTH_MAX: f64 = 12.0;
 
-/// 配置文件名。便携态与用户数据目录用同一个名字，区别只在"去哪个目录找它"（ADR-005 §5）。
-pub const SETTINGS_FILE: &str = "settings.json";
+/// 配置文件名。便携态与用户数据目录用同一个名字，区别只在"去哪个目录找它"（ADR-016）。
+pub const SETTINGS_FILE: &str = "prismbar.json";
+/// 旧名字。只在迁移时读一次：读进来、写成新名、旧的改名 `.bak`（ADR-016 §5）。
+pub const LEGACY_SETTINGS_FILE: &str = "settings.json";
 
 /// 兜底宽度的一个格子：`"<monitorId>|<edge>"`，主显示器写 `"primary"`。
 fn guard_slot(monitor_id: Option<&str>, edge: Edge) -> String {
     format!("{}|{}", monitor_id.unwrap_or("primary"), edge.key())
 }
 
-/// 挑配置目录（ADR-005 §5）：**exe 旁边有存档就是便携态**，否则跟用户数据走。
+/// 挑配置目录（ADR-005 §5）：**有存档就沿用**，都没有才按可写性决定新档落在哪。
 ///
-/// 1. `exe_dir/settings.json` 存在 → 用它，读写都落这里；
-/// 2. 否则 `app_dir/settings.json` 存在 → 用它（装好的应用、以前的存档）；
+/// 1. `exe_dir` 有存档（`prismbar.json` 或旧的 `settings.json`）→ 用它，读写都落这里；
+/// 2. 否则 `app_dir` 有存档 → 用它（装好的应用、以前的存档）；
 /// 3. 都没有 → 在 exe 旁边建（"拷走一个文件夹就是带走全部"）；
 ///    exe 在哪写不进去（Program Files 这类只有管理员能写的目录）才退回 `app_dir`。
 ///
+/// **"有存档"优先于"能不能写"**：只按可写性选目录，会把既有用户的配置留在 `app_dir`
+/// 却去读 exe 旁边那份空的——升级后表现为"配置没了"。
 /// 只在启动时判一次：判完的目录进 `SettingsStore`，之后读写不再回头找第二个位置。
-/// 两个存档同时存在时 exe 旁边那份赢——那是有意放下的便携信号，不是残留。
 pub fn resolve_dir(exe_dir: Option<&Path>, app_dir: &Path) -> PathBuf {
+    let has_store = |dir: &Path| {
+        dir.join(SETTINGS_FILE).is_file() || dir.join(LEGACY_SETTINGS_FILE).is_file()
+    };
+
     if let Some(dir) = exe_dir {
-        if dir.join(SETTINGS_FILE).is_file() {
+        if has_store(dir) {
             return dir.to_path_buf();
         }
     }
 
-    if app_dir.join(SETTINGS_FILE).is_file() {
+    if has_store(app_dir) {
         return app_dir.to_path_buf();
     }
 
@@ -92,9 +105,43 @@ pub fn resolve_dir(exe_dir: Option<&Path>, app_dir: &Path) -> PathBuf {
 /// 目录能不能落文件。用一次"建了立刻删"的探针，不碰 `settings.json` 本身——
 /// 空文件会被 `load` 当成坏档改名，等于凭空造一个 `settings.corrupt.json`。
 fn can_write(dir: &Path) -> Result<(), String> {
-    let probe = dir.join("settings.tmp.probe");
+    let probe = dir.join("prismbar.tmp.probe");
     fs::write(&probe, b"").map_err(|e| format!("{}：{e}", dir.display()))?;
     fs::remove_file(&probe).map_err(|e| format!("探针删除失败 {}：{e}", probe.display()))
+}
+
+/// 读存档。`prismbar.json` 不在、但旧的 `settings.json` 在时，把它读进来、写成新名、
+/// 旧的改名 `.bak`——一次，之后不再看旧名（ADR-016 §5）。
+///
+/// 写新名失败不阻断：本次仍用旧档的内容跑，下次启动再试一次。宁可多试，不可让应用起不来。
+fn read_or_adopt(dir: &Path, path: &Path) -> Result<String, std::io::Error> {
+    if path.is_file() {
+        return fs::read_to_string(path);
+    }
+
+    let legacy = dir.join(LEGACY_SETTINGS_FILE);
+    if !legacy.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "没有存档",
+        ));
+    }
+
+    let text = fs::read_to_string(&legacy)?;
+    if let Err(error) = fs::write(path, &text) {
+        eprintln!("[prismbar] 迁移到 prismbar.json 失败，本次仍按旧档内容运行：{error}");
+        return Ok(text);
+    }
+
+    let backup = dir.join("settings.json.bak");
+    if let Err(error) = fs::rename(&legacy, &backup) {
+        eprintln!("[prismbar] 旧存档改名失败（不影响使用）：{error}");
+    }
+    eprintln!(
+        "[prismbar] 配置已从 settings.json 迁移到 prismbar.json（{}）",
+        dir.display()
+    );
+    Ok(text)
 }
 
 /// 最小的键值配置存储。
@@ -110,19 +157,21 @@ impl SettingsStore {
     /// 坏文件改名备份后从空表开始：宁可丢一个锚点，也不能让应用起不来。
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(SETTINGS_FILE);
-        let values = match fs::read_to_string(&path) {
+        let values = match read_or_adopt(dir, &path) {
             Ok(text) => match serde_json::from_str::<BTreeMap<String, Value>>(&text) {
                 Ok(values) => values,
                 Err(error) => {
-                    let backup = dir.join("settings.corrupt.json");
-                    eprintln!("[prismbar] settings.json 解析失败，已备份为 settings.corrupt.json：{error}");
+                    let backup = dir.join("prismbar.corrupt.json");
+                    eprintln!(
+                        "[prismbar] prismbar.json 解析失败，已备份为 prismbar.corrupt.json：{error}"
+                    );
                     let _ = fs::rename(&path, &backup);
                     BTreeMap::new()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => {
-                eprintln!("[prismbar] 读取 settings.json 失败，使用默认值：{error}");
+                eprintln!("[prismbar] 读取 prismbar.json 失败，使用默认值：{error}");
                 BTreeMap::new()
             }
         };
@@ -153,6 +202,29 @@ impl SettingsStore {
             eprintln!("[prismbar] timer.config 含退役键 {retired:?}，已剥掉并写回");
         }
         self
+    }
+
+    /// 用户拖出来的模块顺序。空数组 = 没存过 = 按声明序。
+    pub fn modules_order(&self) -> Vec<String> {
+        self.values
+            .get(MODULES_ORDER_KEY)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 整份覆盖写，返回写下去的这份。归一化不在这里做——模块清单在前端（`MODULES`），
+    /// 这里只存它给的那一份（铁律 19：Rust 不认识模块 id）。
+    pub fn set_modules_order(&mut self, ids: &[String]) -> Result<Vec<String>, String> {
+        let value = serde_json::to_value(ids).map_err(|e| format!("模块顺序序列化失败：{e}"))?;
+        self.values.insert(MODULES_ORDER_KEY.to_string(), value);
+        self.flush()?;
+        Ok(ids.to_vec())
     }
 
     pub fn anchor(&self) -> Option<WindowAnchor> {
@@ -302,19 +374,20 @@ impl SettingsStore {
         Ok(config)
     }
 
-    /// 读运行态。解析失败就回 `idle`——宁可丢一次恢复，不可让应用起不来（ADR-004 §9）。
+    /// 读运行态。解析失败就回"没开始"——宁可丢一次恢复，不可让应用起不来（ADR-004 §9）。
     ///
-    /// 存进去的只有时刻、计数与 id（ADR-004 §2），所以这里没有派生值要纠正；
-    /// 剩余秒数由 `TimerService::view` 每次按 `deadlineAt - now` 现算。
-    pub fn timer_state(&self) -> TimerState {
+    /// 存进去的只有某一刻、计数与 id（ADR-004 §2），所以这里没有派生值要纠正；
+    /// 已过秒数由 `TimerService` 每次按 `accumulated + now - lastStart` 现算。
+    /// `now` 只服务旧结构的一次性换算（把"剩余"换成"已结算"）。
+    pub fn timer_state(&self, now: i64) -> TimerState {
         let Some(value) = self.values.get(TIMER_STATE_KEY) else {
             return TimerState::default();
         };
 
-        match serde_json::from_value::<TimerState>(value.clone()) {
+        match crate::models::timer::state_from_stored(value, now) {
             Ok(state) => state,
             Err(error) => {
-                eprintln!("[prismbar] timer.state 解析失败，已回 idle：{error}");
+                eprintln!("[prismbar] timer.state 解析失败，已回没开始：{error}");
                 TimerState::default()
             }
         }
@@ -398,7 +471,7 @@ impl SettingsStore {
         }
         let text =
             serde_json::to_string_pretty(&self.values).map_err(|e| format!("配置序列化失败：{e}"))?;
-        let tmp = self.path.with_file_name("settings.tmp.json");
+        let tmp = self.path.with_file_name("prismbar.tmp.json");
         fs::write(&tmp, text).map_err(|e| format!("写临时配置失败：{e}"))?;
         fs::rename(&tmp, &self.path).map_err(|e| format!("替换配置失败：{e}"))
     }
@@ -548,8 +621,11 @@ mod tests {
         // 用户改过的时长必须活着：删键不等于让人重设一遍番茄钟
         assert_eq!(store.timer_config().focus_seconds, 1800);
         // 退役键在入口处就被剥掉并写回，不会每次启动都再报一次
-        let text = fs::read_to_string(dir.join("settings.json")).unwrap();
+        let text = fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
         assert!(!text.contains("eyeReminderAtMinute"), "{text}");
+        // 旧档在这一步已经改名：下次启动只认新名字，不会又迁一遍
+        assert!(!dir.join(LEGACY_SETTINGS_FILE).exists(), "旧档应已改名");
+        assert!(dir.join("settings.json.bak").exists(), "旧档应留成 .bak");
     }
 
     #[test]

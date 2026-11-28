@@ -84,7 +84,7 @@ export interface ModuleEntry {
    *
    * `kind` 说明要哪一种页面；宿主只认它，不认模块 id（铁律 17）。
    */
-  runPage: { kind: 'timer' | 'todo' | 'clock' | 'calc' } | null
+  runPage: { kind: 'timer' | 'todo' | 'clock' | 'calc' | 'tools' } | null
   /** 设置页；`null` = 模块没有设置页，「我的」里那一行就没有 `›` */
   settingsPage: ModuleSettingsPage | null
 }
@@ -92,8 +92,12 @@ export interface ModuleEntry {
 /**
  * 内置模块注册表（ADR-002）。加功能 = 在这里加一条。
  *
- * 顺序即柱的排列顺序（由屏幕内侧向屏幕边缘）与切换条顺序。**不是每个模块都有柱**：
- * 待办与计算器都没有柱——它们没有"比例"，而柱体只表达比例（ADR-013 §2、ADR-014 §2）。
+ * **这里的顺序是柱的排列顺序**（由屏幕内侧向屏幕边缘），也是切换条与「我的」列表
+ * 在用户没排过序时的初始顺序。用户拖出来的顺序只覆盖后两处，柱体恒按声明序
+ * （ADR-002 §2.4）——两者解耦是刻意的：把某模块拖到第五位不该让它的柱消失。
+ *
+ * **不是每个模块都有柱**：待办、计算器、工具箱都没有柱——它们没有"比例"，
+ * 而柱体只表达比例（ADR-013 §2、ADR-014 §2、ADR-015 §2）。
  * 护眼是番茄钟的附带功能与设置，不是第二个模块——它在番茄钟的设置页里，没有自己的柱。
  */
 export const MODULES: ModuleEntry[] = [
@@ -201,6 +205,18 @@ export const MODULES: ModuleEntry[] = [
     settingsPage: null,
   },
   {
+    id: 'tools',
+    name: '工具箱',
+    summary: '取色、截屏各开一个窗口；工具多了也放得下，不占柱',
+    // 不占柱：工具没有比例可画，与待办、计算器同一条理由（ADR-015 §2）
+    bar: { renders: false, width: 3, pin: null, source: 'static' },
+    tab: true,
+    spec: idleSpec('tools'),
+    runPage: { kind: 'tools' },
+    // 工具没有可配的参数：色卡是固定的，截屏的去向也是固定的
+    settingsPage: null,
+  },
+  {
     id: PREFS_MODULE_ID,
     name: '应用设置',
     summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
@@ -252,7 +268,10 @@ export const MODULES: ModuleEntry[] = [
   },
 ]
 
-/** 切换条上的模块。应用设置 `panel.tab: false`，只出现在「我的」的列表里。 */
+/**
+ * 切换条上的模块，**按声明序**。面板渲染时按用户的 `modules.order` 重排
+ * （ADR-002 §2.3 规则 1）；这里留的是"从没排过序"时的形状，也是新模块的落点。
+ */
 export const TAB_MODULES: ModuleEntry[] = MODULES.filter((module) => module.tab)
 
 /**
@@ -318,6 +337,8 @@ function runtimeSpec(
       fill: { value: timer.fill, color: 'phase' },
       phase: timer.phase,
       paused: timer.status === 'paused',
+      // 未开始与暂停都不在跑，按一下就接着走：起点刻度画成三角（ADR-003 §2.2）
+      startable: timer.status !== 'running',
       revision: timer.elapsedSeconds,
     }
   }

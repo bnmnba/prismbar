@@ -1,9 +1,14 @@
 pub mod bar;
 pub mod clock;
+pub mod color;
 pub mod mask;
+pub mod module;
+pub mod overlay;
 pub mod panel;
+pub mod pin;
 pub mod system;
 pub mod timer;
 pub mod todo;
+pub mod tool;
 pub mod ui;
 pub mod window;

@@ -1,10 +1,15 @@
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 进程内的时钟锚点：一对 `(Instant, unix 秒)`。
 ///
 /// 之后所有"现在几点"都用单调时钟的增量推算，而不是直接读系统时钟——用户改系统时间
 /// 不该让计时跳变或倒流（ADR-004 §5）。代价是运行期间的时间戳与墙上时间可能差几秒，
 /// 这是有意的取舍：计时准确性优先于时间戳美观。
+///
+/// 锚点定在**启动那一刻所在整秒的起点**上，于是 `now()` 跨秒的时刻就是墙上时钟跨秒的
+/// 时刻。不这么做的话，秒的边界落在进程启动的那个小数位上（比如每 .37 秒一跳），
+/// 面板上数字的翻转、柱体的推进都比墙上时钟差半拍——而 1Hz 调度是按整秒排的，
+/// 两边永远对不齐。
 pub struct Clock {
     anchor_instant: Instant,
     anchor_unix: i64,
@@ -15,9 +20,14 @@ pub struct Clock {
 
 impl Clock {
     pub fn new() -> Self {
+        let (anchor_unix, back_to_second) = epoch_now();
+
+        // 往回挪不到 1 秒：`elapsed()` 仍是从 0 起算的非负量，`as_secs()` 不受影响。
         Self {
-            anchor_instant: Instant::now(),
-            anchor_unix: unix_now(),
+            anchor_instant: Instant::now()
+                .checked_sub(back_to_second)
+                .unwrap_or_else(Instant::now),
+            anchor_unix,
             #[cfg(test)]
             skew: 0,
         }
@@ -53,11 +63,19 @@ impl Default for Clock {
     }
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now()
+/// 读一次墙上时钟：`(unix 秒, 这一秒里已过的那一截)`。
+///
+/// 只读一次 SystemTime，两个量就来自同一刻——分两次读的话，正好卡在整秒边界上会得到
+/// "秒是上一秒、小数位是下一秒"的组合，时钟锚点会整体错一秒。
+fn epoch_now() -> (i64, Duration) {
+    let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
+        .unwrap_or_default();
+
+    (
+        since_epoch.as_secs() as i64,
+        Duration::from_nanos(u64::from(since_epoch.subsec_nanos())),
+    )
 }
 
 /// 今天的**本地**日期，`YYYY-MM-DD`。
@@ -77,7 +95,7 @@ pub fn local_date() -> String {
 /// 非 Windows 下没有等价调用；用 UTC 日期顶替，只影响"跨天"的边界，不影响计时。
 #[cfg(not(windows))]
 pub fn local_date() -> String {
-    let seconds = unix_now();
+    let (seconds, _) = epoch_now();
     let days = seconds.div_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
