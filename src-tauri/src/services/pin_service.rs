@@ -156,9 +156,7 @@ pub fn copy(app: &AppHandle, label: &str) -> Result<(), String> {
 }
 
 pub fn save(app: &AppHandle, label: &str) -> Result<String, String> {
-    with_pin(app, label, |capture| {
-        color_service::save_png(app, capture, "")
-    })
+    with_pin(app, label, |capture| color_service::save_png(app, capture))
 }
 
 /// 关掉一张贴图：先摘掉像素，再让窗口自己销毁。

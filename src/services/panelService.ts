@@ -1,13 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 
 /**
- * 左键柱体：没开就开并切到该模块，已开就收起。
- * 返回面板现在是否可见——不要把「开/关」这份状态存两处。
+ * 左键柱体：没开就开，已开就收起。**不切页面**——重开停在用户上次离开的那一页
+ * （ADR-002 §2.3 规则 3，2026-11-28 修订）。返回面板现在是否可见，
+ * 不要把「开/关」这份状态存两处。
  */
-export const togglePanel = (module?: string | null) =>
-  invoke<boolean>('panel_toggle', { module: module ?? null })
+export const togglePanel = () => invoke<boolean>('panel_toggle')
 
 export const closePanel = () => invoke<void>('panel_close')
-
-/** 取走「打开时想切到哪个模块」。面板挂载时调一次（首次创建时广播会丢）。 */
-export const takePanelRequest = () => invoke<string | null>('panel_request')

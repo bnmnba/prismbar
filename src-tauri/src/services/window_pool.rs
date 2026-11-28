@@ -69,9 +69,7 @@ fn pending() -> &'static Mutex<HashSet<String>> {
 /// **建窗必须在非主线程**：`build()` 要等主线程把 WebView2 初始化完，而同步命令
 /// 自己占着主线程，一等就谁也动不了（`panel_service` 的注释记过这个坑）。
 ///
-/// 返回值不区分"新建"与"复用"：调用方真正关心的是**页面挂没挂载**（那决定广播会不会丢），
-/// 而建窗返回时页面往往还在加载——用建窗与否去推页面状态会漏掉中间那一段
-/// （见 `panel_service::PanelState::page_ready`）。
+/// 返回值不区分"新建"与"复用"：窗口是池里的共享资源，调用方只管显示，不管它怎么来的。
 pub fn acquire(app: &AppHandle, kind: Kind) -> Result<WebviewWindow, String> {
     let label = kind.label();
 

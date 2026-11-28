@@ -1,25 +1,10 @@
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::models::anchor::{physical_factor, Edge, Rect};
 use crate::services::settings_service::SettingsStore;
 use crate::services::window_pool::{self, Kind};
 use crate::services::{bar_service, bar_window, window_service};
 use std::sync::Mutex;
-
-/// 面板该打开哪个模块。面板页面加载完之前的广播会丢，所以先在状态里留一份，
-/// 由 `panel_request` 取走（ADR-006 §3）。
-pub const PANEL_MODULE: &str = "panel:module";
-
-/// 面板的待办请求。只在「页面还没挂载」那一段有意义。
-///
-/// `page_ready` 由 `take_request` 置位——它只在页面挂载时被调一次，所以这个标志
-/// 就是"广播还丢不丢"的唯一判据。不能拿"窗口是不是刚建的"来推：建窗返回时页面
-/// 往往还在加载，预热窗口刚建好那半秒里点一下照样会丢。
-#[derive(Default)]
-pub struct PanelState {
-    requested: Option<String>,
-    page_ready: bool,
-}
 
 /// 面板的逻辑尺寸（vpx）。
 ///
@@ -63,17 +48,18 @@ pub fn hide_if_open(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 左键柱体：面板没开就开并切到该模块，已开就收起（同一个入口，两种状态）。
+/// 左键柱体：面板没开就开，已开就收起（同一个入口，两种状态）。
 ///
-/// 柱体是原生窗口（ADR-018），所以这条逻辑从命令层挪到这里——命令与柱体的点击
-/// 都调它，只有一处判定"这一下算开还是算收"。
+/// **不切页面**（ADR-002 §2.3 规则 3，2026-11-28 修订）：柱体细窄、难以精确点中
+/// 某一条柱，点哪里都算"打开面板"，重开永远停在用户上次离开的那一页；切模块
+/// 走面板里的切换条。这一条取代原先的「点哪条柱开哪个模块」。
 ///
 /// **判定在"点击"这一刻**（按下后没移动就松开）。按下就收起会让一次普通拖动也把面板关掉，
 /// 且松手后那条点击又会把面板重新打开——用户看到的是"按下去关了、一松手又冒出来"。
 ///
 /// 可能在后台线程被调用（柱体的窗口线程）：没有预热到位的首次建窗要等主线程把
 /// WebView2 初始化完，占用主线程会死锁（见 `window_pool::acquire`）。
-pub fn toggle(app: &AppHandle, module: Option<String>) -> Result<bool, String> {
+pub fn toggle(app: &AppHandle) -> Result<bool, String> {
     if hide_if_open(app)? {
         return Ok(false);
     }
@@ -86,32 +72,10 @@ pub fn toggle(app: &AppHandle, module: Option<String>) -> Result<bool, String> {
         eprintln!("[prismbar] 摆面板位置失败：{error}");
     }
 
-    // 页面还没挂载过才需要补偿：那一刻它还没订阅事件，广播会丢。
-    // 挂载之后事件能立即收到——再写进去只会留下一个没人取的残值。
-    {
-        let state = app.state::<Mutex<PanelState>>();
-        let mut guard = state.lock().map_err(|_| "面板状态已损坏".to_string())?;
-        if !guard.page_ready {
-            guard.requested = module.clone();
-        }
-    }
-
     window.show().map_err(|e| format!("显示面板失败：{e}"))?;
     window_service::bring_to_front(&window)?;
 
-    // 页面已挂载时这条广播立即生效；还没挂载时由它挂载后自己 `panel_request` 取走
-    let _ = app.emit(PANEL_MODULE, module);
-
     Ok(true)
-}
-
-/// 取走「打开时想切到哪个模块」，并把"页面已就绪"记下来。面板页面挂载时调一次。
-pub fn take_request(app: &AppHandle) -> Result<Option<String>, String> {
-    let state = app.state::<Mutex<PanelState>>();
-    let mut guard = state.lock().map_err(|_| "面板状态已损坏".to_string())?;
-
-    guard.page_ready = true;
-    Ok(guard.requested.take())
 }
 
 /// 取面板；没有就建一个（先不显示）。

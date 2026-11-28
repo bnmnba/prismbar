@@ -1,5 +1,6 @@
 use crate::models::anchor::{BarArea, Edge, WindowAnchor};
 use crate::models::clock::ClockBoard;
+use crate::models::hotkey::HotkeyCombo;
 use crate::models::timer::{TimerConfig, TimerState, TodayRounds};
 use crate::models::todo::TodoBoard;
 use serde_json::Value;
@@ -29,6 +30,9 @@ const CLOCK_BOARD_KEY: &str = "clock.board";
 const MODULES_ORDER_KEY: &str = "modules.order";
 /// 柱体贴哪一圈边界：`rcMonitor`（整块屏，默认）或 `rcWork`（工作区）。ADR-018 §11。
 const BAR_AREA_KEY: &str = "bar.area";
+/// 截屏快捷键的组合（`HotkeyCombo`）。**键缺失 = 默认 `Ctrl+Alt+S`**（老存档升级后行为不变）；
+/// 键存在且为 `null` = 用户明确取消，不注册。ADR-015 §4、ADR-007 §2。
+const SHOT_HOTKEY_KEY: &str = "hotkey.shot";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -362,6 +366,31 @@ impl SettingsStore {
         Ok(area)
     }
 
+    /// 截屏快捷键的组合。**键缺失与"默认 `Ctrl+Alt+S`"是同一个结果**——老存档没有这个键，
+    /// 升级后行为必须不变；`null` 才是"用户取消了快捷键"，两者必须分得开（同 `guard_width`
+    /// 的 0 与"没设过"，ADR-003 §2.4.2）。值坏了回默认并打日志，不让应用起不来。
+    pub fn shot_hotkey(&self) -> Option<HotkeyCombo> {
+        let Some(value) = self.values.get(SHOT_HOTKEY_KEY) else {
+            return Some(HotkeyCombo::default_combo());
+        };
+
+        match serde_json::from_value::<Option<HotkeyCombo>>(value.clone()) {
+            Ok(combo) => combo,
+            Err(error) => {
+                eprintln!("[prismbar] hotkey.shot 解析失败，已回默认组合：{error}");
+                Some(HotkeyCombo::default_combo())
+            }
+        }
+    }
+
+    /// 写回快捷键组合；`None` = 取消注册。调用方负责先 `normalized()`：存储只收合法值。
+    pub fn set_shot_hotkey(&mut self, combo: Option<HotkeyCombo>) -> Result<(), String> {
+        let value =
+            serde_json::to_value(combo).map_err(|e| format!("快捷键组合序列化失败：{e}"))?;
+        self.values.insert(SHOT_HOTKEY_KEY.to_string(), value);
+        self.flush()
+    }
+
     /// 计时配置（`timer.config`）。没写过就是默认值；解析失败打日志并整份回默认——
     /// 与 `timer_state` 损坏回 `idle` 同一精神：宁可丢一次自定义，不可让应用起不来。
     ///
@@ -574,6 +603,31 @@ mod tests {
         // 手改坏值不该让柱体消失，回默认
         store.values.insert(BAR_AREA_KEY.to_string(), serde_json::json!("两边都不要"));
         assert_eq!(store.bar_area(), BarArea::Monitor);
+    }
+
+    #[test]
+    fn shot_hotkey_missing_key_is_default_and_null_is_off() {
+        let mut store = store("hotkey");
+
+        // 老存档没有这个键：默认 Ctrl+Alt+S，行为与加配置之前一样
+        assert_eq!(store.shot_hotkey(), Some(HotkeyCombo::default_combo()));
+
+        // 明确取消：null 必须与"没设过"分得开
+        store.set_shot_hotkey(None).unwrap();
+        assert_eq!(store.shot_hotkey(), None);
+
+        // 换一个组合，重新 load 确认落盘
+        let combo = HotkeyCombo { ctrl: false, alt: true, shift: false, win: true, vk: 0x70 };
+        store.set_shot_hotkey(Some(combo)).unwrap();
+        let dir = store.path.parent().expect("测试目录必有父级");
+        assert_eq!(SettingsStore::load(dir).shot_hotkey(), Some(combo));
+
+        // 值坏了回默认，不让应用起不来
+        let mut broken = SettingsStore::load(dir);
+        broken
+            .values
+            .insert(SHOT_HOTKEY_KEY.to_string(), serde_json::json!("不认识"));
+        assert_eq!(broken.shot_hotkey(), Some(HotkeyCombo::default_combo()));
     }
 
     #[test]

@@ -476,11 +476,10 @@ unsafe extern "system" fn wndproc(
             };
             let state = unsafe { &mut *state };
             let drag = state.drag.take();
-            let (x, y) = point_of(lparam);
 
             match drag {
                 Some(drag) if drag.moved => snap(hwnd, state),
-                _ => on_click(hwnd, state, false, x, y),
+                _ => on_click(state, false),
             }
             0
         }
@@ -488,8 +487,7 @@ unsafe extern "system" fn wndproc(
         // 右键只判点击：按住右键划一下不该把柱体拖走（与旧实现同一条）
         WM_RBUTTONUP => {
             if let Some(state) = unsafe { state_of(hwnd) } {
-                let (x, y) = point_of(lparam);
-                on_click(hwnd, unsafe { &mut *state }, true, x, y);
+                on_click(unsafe { &mut *state }, true);
             }
             0
         }
@@ -930,30 +928,16 @@ fn hit(hwnd: HWND, state: &BarUi, x: i32, y: i32) -> Option<usize> {
         .position(|(a0, a1)| across_pos >= *a0 && across_pos < *a1)
 }
 
-/// 一次点击：左键开面板，右键交给计时柱的 `onToggle`（ADR-003 §2.1）。
+/// 一次点击：左键开/收面板，右键交给计时柱的 `onToggle`（ADR-003 §2.1）。
+///
+/// 左键**不区分点到哪条柱**（ADR-002 §2.3 规则 3，2026-11-28 修订）：柱体细窄、
+/// 难以精确点中某一条，点哪里都算"打开面板"，重开停在上次那一页。
 ///
 /// 动作放到后台线程：面板没预热到位时建窗要几秒，占用窗口线程会让柱体僵住。
-fn on_click(hwnd: HWND, state: &mut BarUi, right: bool, x: i32, y: i32) {
-    let Some(frame) = snapshot() else {
-        return;
-    };
-    let Some(index) = hit(hwnd, state, x, y) else {
-        return;
-    };
-    // 点不到具体某条柱时（落在刻度上）回落到第一条：整条边条都算入口（ADR-003 §2.2）
-    let column = frame
-        .columns
-        .get(index)
-        .or_else(|| frame.columns.first())
-        .map(|column| column.module)
-        .unwrap_or("");
-    if column.is_empty() {
-        return;
-    }
-
+fn on_click(state: &mut BarUi, right: bool) {
     let app = state.app.clone();
     if right {
-        // 点到的柱没有 onToggle（兜底柱）时顺延给计时柱：整条边条是同一个入口，
+        // 兜底柱没有 onToggle，顺延给计时柱：整条边条是同一个入口，
         // 右键落在最外侧没反应，用户只会当成坏了
         if timer_module().is_none() {
             return;
@@ -966,9 +950,8 @@ fn on_click(hwnd: HWND, state: &mut BarUi, right: bool, x: i32, y: i32) {
             bar_service::refresh(&app);
         });
     } else {
-        let module = column.to_string();
         thread::spawn(move || {
-            if let Err(error) = panel_service::toggle(&app, Some(module)) {
+            if let Err(error) = panel_service::toggle(&app) {
                 eprintln!("[prismbar] 打开面板失败：{error}");
             }
         });

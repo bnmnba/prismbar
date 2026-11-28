@@ -9,10 +9,12 @@
 //! 现在点击与光标都由 `overlay` 窗口管（`overlay_service`），这里只负责"读一个像素"。
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
 
-use crate::services::{bar_window, window_service};
+use crate::services::settings_service::SettingsStore;
+use crate::services::{bar_window, overlay_service, window_service};
 
 /// 等窗口藏起来的上限：超过这么久还没藏完就不等了（记一行 error，照常抓）。
 ///
@@ -24,12 +26,8 @@ const HIDE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 pub const COLOR_PICKED: &str = "color:picked";
 pub const PICK_CANCELLED: &str = "color:pick-cancelled";
-pub const SHOT_TAKEN: &str = "shot:taken";
-/// 抓帧或两条去向都失败。载荷是一句文案——面板照实写（ADR-017 §4.2）。
+/// 框选截屏没做成（抓帧失败、贴图窗口建不起来）。载荷是一句文案——面板照实写（ADR-017 §4.2）。
 pub const SHOT_FAILED: &str = "shot:failed";
-
-/// 截屏快捷键。`RegisterHotKey` 一次只占一个组合，被占用时界面要如实说明。
-pub const SHOT_HOTKEY: &str = "Ctrl+Alt+S";
 
 /// 取色结果（`color:picked` 的载荷）。
 #[derive(Debug, Clone, Serialize)]
@@ -37,31 +35,46 @@ pub struct PickedColor {
     pub hex: String,
 }
 
-/// 一次截屏的结果。两条去向各自成字段——只成功一条时界面要说清楚是哪一条。
+/// 快捷键的当前状态。`label: None` = 未设置（用户取消）；
+/// 有 label 而 `registered: false` = 注册失败（被别的程序占着）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ShotView {
-    pub width: i32,
-    pub height: i32,
-    /// 存下来的 PNG 绝对路径；`null` = 没存成（剪贴板可能成功了）
-    pub file: Option<String>,
-    /// 是否真的进了剪贴板
-    pub copied: bool,
-}
-
-/// 快捷键的当前状态。`registered: false` = 注册失败（被别的程序占着）。
-#[derive(Debug, Clone, Serialize)]
 pub struct HotkeyView {
-    pub label: &'static str,
+    pub label: Option<String>,
     pub registered: bool,
 }
 
-static HOTKEY_READY: AtomicBool = AtomicBool::new(false);
+/// 快捷键线程记下的注册结果。`revision` 每次重注册自增：设置命令靠它确认
+/// 「线程已经按新组合重新注册完」再返回，不然命令返回时状态还是旧的。
+struct HotkeyStatus {
+    label: Option<String>,
+    registered: bool,
+    revision: u64,
+}
+
+static HOTKEY_STATUS: Mutex<HotkeyStatus> = Mutex::new(HotkeyStatus {
+    label: None,
+    registered: false,
+    revision: 0,
+});
+
+/// 快捷键线程的 id。重注册靠 `PostThreadMessageW` 唤醒那条线程——
+/// `RegisterHotKey` 必须由收 `WM_HOTKEY` 的线程自己调，别的线程代劳只会把热键挂错队列。
+static HOTKEY_THREAD: AtomicU32 = AtomicU32::new(0);
 
 pub fn hotkey() -> HotkeyView {
-    HotkeyView {
-        label: SHOT_HOTKEY,
-        registered: HOTKEY_READY.load(Ordering::SeqCst),
+    match HOTKEY_STATUS.lock() {
+        Ok(status) => HotkeyView {
+            label: status.label.clone(),
+            registered: status.registered,
+        },
+        Err(_) => {
+            eprintln!("[prismbar] 快捷键状态已损坏");
+            HotkeyView {
+                label: None,
+                registered: false,
+            }
+        }
     }
 }
 
@@ -181,11 +194,7 @@ pub(crate) fn restore_overlays(app: &AppHandle, hidden: &Hidden) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 截屏
-// ---------------------------------------------------------------------------
-
-/// 藏好之后等到"藏好之后的那一帧"再动手。
+/// 藏好之后等到"藏好之后的那一帧"再动手（框选取帧用，`overlay_service::freeze`）。
 ///
 /// 旧版是固定 `sleep(150ms)`——那是猜。藏并不都是同步的（面板与工具窗走 Tauri 的
 /// `hide()`，要等主线程把命令处理掉），猜短了会抓到自己，猜长了每次截图白等 150 ms。
@@ -216,75 +225,15 @@ pub(crate) fn wait_hidden_frame(app: &AppHandle, hidden: &Hidden) {
     window_service::flush_composition();
 }
 
-/// 截一张全屏（虚拟屏整块）：进剪贴板 + 存一份 PNG，然后广播结果。
-///
-/// 两条去向都失败才算失败；只成一条时返回值说清是哪一条成了（`copied` / `file`）。
-pub fn screenshot(app: &AppHandle) -> Result<ShotView, String> {
-    let hidden = hide_overlays(app);
-    wait_hidden_frame(app, &hidden);
-
-    let capture = capture_virtual_screen();
-    restore_overlays(app, &hidden);
-
-    deliver(app, capture?, "")
-}
-
-/// 抓好的像素 → 两条去向 → 广播。全屏与框选共用这一条尾巴（ADR-015 §4）。
-///
-/// `suffix` 只进文件名：框选产物加 `-选区`，两种截屏不互相覆盖。
-pub(crate) fn deliver(app: &AppHandle, capture: Capture, suffix: &str) -> Result<ShotView, String> {
-    let copied = match copy_dib(&capture) {
-        Ok(()) => true,
-        Err(error) => {
-            eprintln!("[prismbar] 截屏进剪贴板失败：{error}");
-            false
-        }
-    };
-
-    let file = match save_png(app, &capture, suffix) {
-        Ok(path) => Some(path),
-        Err(error) => {
-            eprintln!("[prismbar] 截屏存 PNG 失败：{error}");
-            None
-        }
-    };
-
-    if !copied && file.is_none() {
-        return Err("截屏没存成：剪贴板与文件都失败了".to_string());
-    }
-
-    let view = ShotView {
-        width: capture.width,
-        height: capture.height,
-        file,
-        copied,
-    };
-
-    app.emit(SHOT_TAKEN, &view)
-        .map_err(|e| format!("广播截屏结果失败：{e}"))?;
-
-    Ok(view)
-}
+// ---------------------------------------------------------------------------
+// 截屏
+// ---------------------------------------------------------------------------
 
 /// 一块抓下来的像素：自下而上的 BGRA（`BI_RGB` 32 位），行首天然 4 字节对齐。
 pub(crate) struct Capture {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) bgra: Vec<u8>,
-}
-
-/// 抓虚拟屏整块——**不是主屏**（ADR-017 §7）：双屏机器上用 `SM_CXSCREEN`
-/// 只能抓到主屏，副屏整个丢失。
-#[cfg(windows)]
-fn capture_virtual_screen() -> Result<Capture, String> {
-    let screen = window_service::virtual_screen_rect()?;
-
-    blit(screen.x, screen.y, screen.width, screen.height)
-}
-
-#[cfg(not(windows))]
-fn capture_virtual_screen() -> Result<Capture, String> {
-    Err("截屏目前只在 Windows 上实现".to_string())
 }
 
 /// 抓屏幕上任意一块（框选截屏用）。坐标是全局物理像素。
@@ -416,20 +365,17 @@ fn copy_dib(_capture: &Capture) -> Result<(), String> {
     Err("剪贴板目前只在 Windows 上实现".to_string())
 }
 
-/// 存 PNG 到 `图片\Prismbar\截屏-YYYYMMDD-HHmmss{suffix}.png`。
+/// 存 PNG 到 `图片\Prismbar\截屏-YYYYMMDD-HHmmss.png`。
 ///
 /// 放图片目录而不是配置目录：截屏是用户产物，不是应用的私有状态。文件名带本地时间，
 /// 同一秒里截两张会覆盖前一张——这个概率比"加序号要维护计数"更小，先接受。
-/// `suffix` 用来分开两种产物：框选截屏是 `-选区`（ADR-015 §4）。
-pub(crate) fn save_png(
-    app: &AppHandle,
-    capture: &Capture,
-    suffix: &str,
-) -> Result<String, String> {
+/// 现在只有贴图的 WebView 回退路径走这里自动存盘（`pin_service::save`）；
+/// 原生贴图的「保存」走另存为对话框，落点由用户定（ADR-015 §4.1 / ADR-019 §5）。
+pub(crate) fn save_png(app: &AppHandle, capture: &Capture) -> Result<String, String> {
     let dir = default_save_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建目录 {} 失败：{e}", dir.display()))?;
 
-    let path = dir.join(format!("截屏-{}{suffix}.png", local_stamp()));
+    let path = dir.join(format!("截屏-{}.png", local_stamp()));
     save_png_at(capture, &path)?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -769,24 +715,14 @@ pub(crate) fn pick_at(_x: i32, _y: i32) -> Result<String, String> {
 
 
 // ---------------------------------------------------------------------------
-// 截屏快捷键
+// 截屏快捷键：拉起框选覆盖层（ADR-015 §4）
 // ---------------------------------------------------------------------------
 
-/// 修饰键与 `S`（WinUser.h）。只用到这三个，就近声明。
-#[cfg(windows)]
-const MOD_ALT: u32 = 0x0001;
-#[cfg(windows)]
-const MOD_CONTROL: u32 = 0x0002;
-/// 按住不放不重复触发：截屏是"按一下做一件事"，重复触发只会连拍。
-#[cfg(windows)]
-const MOD_NOREPEAT: u32 = 0x4000;
-#[cfg(windows)]
-const VK_S: u32 = 0x53;
-
-/// 起一条线程注册全局快捷键并守着自己的消息循环。
+/// 起一条线程注册全局快捷键并守着自己的消息队列。
 ///
 /// 用 `RegisterHotKey(NULL, …)`：句柄为空时 `WM_HOTKEY` 投给**调用线程自己的消息队列**，
-/// 所以这条线程既不需要窗口，也不占主线程。面板没开也能截屏。
+/// 所以这条线程既不需要窗口，也不占主线程。组合在「我的 → 应用设置」里可改可取消
+/// （`shot_hotkey_set`，存 `hotkey.shot`，ADR-007 §2）。
 pub fn start_hotkey(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("shot-hotkey".to_string())
@@ -797,54 +733,162 @@ pub fn start_hotkey(app: AppHandle) {
     }
 }
 
+/// 要求快捷键线程按存档里的当前组合重新注册。
+///
+/// `RegisterHotKey` 必须由收 `WM_HOTKEY` 的线程自己调，这里只投一条线程消息唤醒它。
+/// 线程还没起来（启动失败、非 Windows）时无事可做：它下次读到的就是新组合。
+#[cfg(windows)]
+pub fn reload_hotkey() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+
+    let thread_id = HOTKEY_THREAD.load(Ordering::SeqCst);
+    if thread_id == 0 {
+        return;
+    }
+    // SAFETY: tid 是我们自己记录的线程；消息只是唤醒它重读组合。
+    unsafe {
+        PostThreadMessageW(thread_id, HOTKEY_RELOAD, 0, 0);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn reload_hotkey() {}
+
+/// 等快捷键线程把 `since` 之后的第一次重注册记回来，再返回最新状态。
+///
+/// 注册与注销是毫秒级调用，轮询只是兜线程调度的差；超时说明线程卡住了，
+/// 返回此刻的状态并如实说明可能未生效。
+pub fn wait_hotkey_update(since: u64) -> HotkeyView {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+
+    loop {
+        match HOTKEY_STATUS.lock() {
+            Ok(status) => {
+                if status.revision > since {
+                    return HotkeyView {
+                        label: status.label.clone(),
+                        registered: status.registered,
+                    };
+                }
+            }
+            Err(_) => eprintln!("[prismbar] 快捷键状态已损坏"),
+        }
+
+        if std::time::Instant::now() >= deadline {
+            eprintln!("[prismbar] 快捷键线程 500 ms 内没有回执，界面可能显示旧状态");
+            return hotkey();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// 把一次注册结果记进共享状态。`label` 与组合一致：取消时是 `None`。
+fn record_hotkey_status(label: Option<String>, registered: bool) {
+    match HOTKEY_STATUS.lock() {
+        Ok(mut status) => {
+            status.label = label;
+            status.registered = registered;
+            status.revision += 1;
+        }
+        Err(_) => eprintln!("[prismbar] 快捷键状态已损坏，注册结果没记上"),
+    }
+}
+
+/// 状态的当前修订号。设置命令在改组合之前取一次，改完等它前进。
+pub fn hotkey_revision() -> u64 {
+    match HOTKEY_STATUS.lock() {
+        Ok(status) => status.revision,
+        Err(_) => 0,
+    }
+}
+
+/// 要求重注册的那条线程消息（`WM_APP + 1`）。线程消息投给线程队列，
+/// 与 `bar_window` 那边的窗口消息编号无关。
+#[cfg(windows)]
+const HOTKEY_RELOAD: u32 = 0x8001; // WM_APP + 1
+
 #[cfg(windows)]
 fn run_hotkey(app: AppHandle) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
     };
 
     const HOTKEY_ID: i32 = 1;
 
-    // 先碰一次队列：`RegisterHotKey` 要往调用线程的消息队列里投 `WM_HOTKEY`，
-    // 队列还没建出来时注册会失败。
+    // 先碰一次队列：`PostThreadMessageW` 只能投给**已经有队列**的线程，
+    // `RegisterHotKey` 也要往调用线程的消息队列里投 `WM_HOTKEY`。
     let mut message: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: message 是局部变量；PM_NOREMOVE 不消费任何消息。
     unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
 
-    // SAFETY: 注册与注销成对，句柄为空表示挂在本线程队列上。
-    let registered = unsafe {
-        RegisterHotKey(
-            std::ptr::null_mut(),
-            HOTKEY_ID,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            VK_S,
-        )
-    };
-    if registered == 0 {
-        eprintln!("[prismbar] 注册截屏快捷键 {SHOT_HOTKEY} 失败：可能被其他程序占用");
-        return;
-    }
-    HOTKEY_READY.store(true, Ordering::SeqCst);
+    // SAFETY: 只是读调用线程自己的 id。
+    HOTKEY_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+
+    apply_combo(&app, HOTKEY_ID);
 
     loop {
-        // SAFETY: message 是局部变量；这里只关心 WM_HOTKEY，其余消息直接丢掉。
+        // SAFETY: message 是局部变量；这里只关心 WM_HOTKEY 与重注册，其余消息直接丢掉。
         let got = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
         if got <= 0 {
             break;
         }
-        if message.message != WM_HOTKEY {
-            continue;
-        }
 
-        if let Err(error) = screenshot(&app) {
-            eprintln!("[prismbar] 快捷键截屏失败：{error}");
+        if message.message == WM_HOTKEY {
+            // 快捷键 = 直接拉起框选覆盖层（与工具箱的「截屏」卡片同一个入口）。
+            if let Err(error) = overlay_service::begin(&app, overlay_service::Mode::Shot) {
+                eprintln!("[prismbar] 快捷键拉起框选失败：{error}");
+            }
+        } else if message.message == HOTKEY_RELOAD {
+            // 换组合或取消：先注销旧的。注册失败（被占用）不清空——用户可以再换一个。
+            // SAFETY: 与 RegisterHotKey 成对，热键挂在本线程队列上。
+            unsafe { UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID) };
+            apply_combo(&app, HOTKEY_ID);
         }
     }
 
     // SAFETY: 与 RegisterHotKey 成对。
     unsafe { UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID) };
-    HOTKEY_READY.store(false, Ordering::SeqCst);
+    HOTKEY_THREAD.store(0, Ordering::SeqCst);
+    record_hotkey_status(None, false);
+}
+
+/// 按存档里的当前组合注册（组合为空 = 用户取消，只记状态不注册）。
+///
+/// 注册失败不清空 label：组合仍是用户选的那个，只是被别的程序占着，界面照实说。
+#[cfg(windows)]
+fn apply_combo(app: &AppHandle, id: i32) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
+
+    let combo = {
+        let settings = app.state::<Mutex<SettingsStore>>();
+        match settings.lock() {
+            Ok(store) => store.shot_hotkey(),
+            Err(_) => {
+                eprintln!("[prismbar] 配置状态已损坏，快捷键不注册");
+                record_hotkey_status(None, false);
+                return;
+            }
+        }
+    };
+
+    let (label, registered) = match combo {
+        None => (None, false),
+        Some(combo) => {
+            // SAFETY: 注册与注销成对，句柄为空表示挂在本线程队列上。
+            let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), id, combo.modifiers(), combo.vk) } != 0;
+            if !ok {
+                eprintln!(
+                    "[prismbar] 注册截屏快捷键 {} 失败：可能被其他程序占用",
+                    combo.label()
+                );
+            }
+            (Some(combo.label()), ok)
+        }
+    };
+
+    record_hotkey_status(label, registered);
 }
 
 #[cfg(not(windows))]

@@ -31,6 +31,7 @@ export type SettingItem =
   /** 柱体贴整块屏还是工作区：两个具名选项，不是布尔开关（ADR-018 §11） */
   | { kind: 'area'; label: string; note: string }
   | { kind: 'autostart'; label: string; note: string }
+  | { kind: 'shot-hotkey'; label: string; note: string }
   | { kind: 'version'; label: string }
   /** 时长：界面编辑分钟，存储是秒（ADR-004 §4） */
   | { kind: 'minutes'; label: string; key: string; note: string | null }
@@ -78,7 +79,8 @@ export interface ModuleEntry {
   /** 切换条上有没有入口。`false` 要求同时没有运行页 */
   tab: boolean
   /**
-   * 运行页；`null` = 模块没有运行页，点击柱条落到设置页。
+   * 运行页；`null` = 模块没有运行页。进运行页的入口是切换条——柱体点击不进页
+   * （ADR-002 §2.3 规则 3，2026-11-28 修订）。
    *
    * `kind` 说明要哪一种页面；宿主只认它，不认模块 id（铁律 17）。
    */
@@ -177,10 +179,10 @@ export const MODULES: ModuleEntry[] = [
   {
     id: 'tools',
     name: '工具箱',
-    summary: '取色、截屏各开一个窗口；工具多了也放得下，不占柱',
+    summary: '取色、截屏、录屏；点卡片就开，工具多了也放得下，不占柱',
     tab: true,
     runPage: { kind: 'tools' },
-    // 工具没有可配的参数：色卡是固定的，截屏的去向也是固定的
+    // 工具没有可配的参数：色卡是固定的；截屏快捷键是壳级配置，在「应用设置」里改
     settingsPage: null,
   },
   {
@@ -225,6 +227,11 @@ export const MODULES: ModuleEntry[] = [
           kind: 'autostart',
           label: '开机启动',
           note: '登录 Windows 后自动打开彩虹柱。开发构建下不可用。',
+        },
+        {
+          kind: 'shot-hotkey',
+          label: '截屏快捷键',
+          note: '屏上任何地方按这个组合都拉起框选截屏，不用先开面板。点「更改」后按下新的组合；组合里要有 Ctrl、Alt 或 Win 至少一个修饰键，「不使用」就不占任何组合。',
         },
         {
           kind: 'readonly',

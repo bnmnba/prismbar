@@ -119,7 +119,6 @@ pub fn run() {
             let timer_state = store.timer_state(clock.now());
             let today = store.today_rounds();
             app.manage(Mutex::new(store));
-            app.manage(Mutex::new(services::panel_service::PanelState::default()));
             app.manage(Mutex::new(MaskService::default()));
             app.manage(Mutex::new(OverlayService::default()));
             app.manage(Mutex::new(Pins::default()));
@@ -149,8 +148,8 @@ pub fn run() {
                 services::mask_service::tick(&ticker);
             });
 
-            // 截屏快捷键（Ctrl+Alt+S，ADR-015 §4）。注册失败只影响这一条捷径，
-            // 截屏窗口会照实说"被占用"；截屏按钮本身照常可用。
+            // 截屏快捷键（默认 Ctrl+Alt+S，可改可取消，ADR-015 §4）。注册失败只影响
+            // 这一条捷径，设置页会照实说「被占用」；工具箱的卡片入口不受影响。
             services::color_service::start_hotkey(app.handle().clone());
 
             // 其余窗口全部交给窗口池预热：面板、工具窗、覆盖层、遮屏（每屏一个）。
@@ -185,7 +184,6 @@ pub fn run() {
             commands::ui::ui_set_area,
             commands::panel::panel_toggle,
             commands::panel::panel_close,
-            commands::panel::panel_request,
             commands::module::module_get_order,
             commands::module::module_reorder,
             commands::mask::mask_state,
@@ -205,6 +203,7 @@ pub fn run() {
             commands::tool::tool_close,
             commands::color::color_copy_hex,
             commands::color::shot_hotkey,
+            commands::color::shot_hotkey_set,
         ])
         .run(context)
         .expect("彩虹柱启动失败");

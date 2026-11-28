@@ -27,7 +27,7 @@ import {
 } from '../services/timerService'
 import type { TimerView } from '../services/timerService'
 import { formatDuration } from '../services/format'
-import { closePanel, takePanelRequest } from '../services/panelService'
+import { closePanel } from '../services/panelService'
 import {
   MODULE_REGISTRY_CHANGED,
   getModuleOrder,
@@ -37,6 +37,8 @@ import {
 } from '../services/moduleService'
 import { exitApp, getAutostart, setAutostart } from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
+import { getShotHotkey, setShotHotkey } from '../services/toolService'
+import type { HotkeyCombo, HotkeyState } from '../services/toolService'
 import {
   applyScale,
   getMetrics,
@@ -69,6 +71,12 @@ const metrics = ref<UiMetrics>({
 const autostart = ref<AutostartState>({ enabled: false, available: false })
 const version = ref('—')
 const busy = ref(false)
+/** 截屏快捷键（应用设置页那一行）。挂载时读一次，改完用命令返回值回填。 */
+const shotHotkey = ref<HotkeyState | null>(null)
+/** 正在捕获新组合：下一个按键就是新组合，Esc 退出捕获且不改值。 */
+const capturingHotkey = ref(false)
+/** 捕获期间的一句提示：按下的组合不带修饰键时，告诉用户为什么没生效。 */
+const hotkeyHint = ref<string | null>(null)
 /** 计时状态：Rust 是唯一权威，这里只做最后一次快照（ADR-004 §7）。 */
 const timer = ref<TimerView | null>(null)
 
@@ -203,6 +211,7 @@ interface Row {
     | 'seconds'
     | 'toggle'
     | 'inline'
+    | 'shot-hotkey'
   value: string | null
   note: string | null
   min: number
@@ -239,6 +248,8 @@ function toRow(item: ModuleSettingItem): Row {
       return { ...base, kind: 'version' }
     case 'autostart':
       return { ...base, kind: 'autostart', note: item.note }
+    case 'shot-hotkey':
+      return { ...base, kind: 'shot-hotkey', note: item.note }
     case 'scale':
       return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: item.note }
     case 'area':
@@ -618,6 +629,77 @@ async function close() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 截屏快捷键（应用设置页，ADR-015 §4）
+// ---------------------------------------------------------------------------
+
+/** 组合当前是否被别的程序占着：有组合但没注册上。 */
+const hotkeyOccupied = computed(
+  () => shotHotkey.value !== null && shotHotkey.value.label !== null && !shotHotkey.value.registered,
+)
+
+function startHotkeyCapture() {
+  capturingHotkey.value = true
+  hotkeyHint.value = null
+}
+
+function cancelHotkeyCapture() {
+  capturingHotkey.value = false
+  hotkeyHint.value = null
+}
+
+/** 写回组合（或取消）。返回值是注册后的最终状态，直接回填——不乐观更新。 */
+async function commitHotkey(combo: HotkeyCombo | null) {
+  capturingHotkey.value = false
+  hotkeyHint.value = null
+
+  busy.value = true
+  try {
+    shotHotkey.value = await setShotHotkey(combo)
+  } catch (error) {
+    console.error('[prismbar] 设置截屏快捷键失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 修饰键自己按下不算：组合必须有一个主键。 */
+const MODIFIER_CODES = new Set([
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+])
+
+/** 捕获期间的按键。`event.keyCode` 在 Windows 上就是 Win32 虚拟键码，直接上报。 */
+function captureHotkeyKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelHotkeyCapture()
+    return
+  }
+
+  if (MODIFIER_CODES.has(event.code)) return
+
+  if (!(event.ctrlKey || event.altKey || event.metaKey)) {
+    hotkeyHint.value = '组合里要有 Ctrl、Alt 或 Win 至少一个修饰键'
+    return
+  }
+
+  event.preventDefault()
+  void commitHotkey({
+    ctrl: event.ctrlKey,
+    alt: event.altKey,
+    shift: event.shiftKey,
+    win: event.metaKey,
+    vk: event.keyCode,
+  })
+}
+
 onMounted(async () => {
   try {
     const next = await getMetrics()
@@ -631,6 +713,12 @@ onMounted(async () => {
     autostart.value = await getAutostart()
   } catch (error) {
     console.error('[prismbar] 读取开机启动状态失败', error)
+  }
+
+  try {
+    shotHotkey.value = await getShotHotkey()
+  } catch (error) {
+    console.error('[prismbar] 读取截屏快捷键失败', error)
   }
 
   try {
@@ -663,21 +751,6 @@ onMounted(async () => {
     }),
   )
 
-  // 页面挂载之前来的那次点击，广播早于本页订阅，所以还要主动取一次；
-  // 挂载之后再点就走下面那条 `panel:module` 监听。
-  try {
-    const requested = await takePanelRequest()
-    if (requested !== null) openRun(requested)
-  } catch (error) {
-    console.error('[prismbar] 取待办模块失败', error)
-  }
-
-  unlisteners.push(
-    await listen<string | null>('panel:module', (event) => {
-      if (event.payload !== null) openRun(event.payload)
-    }),
-  )
-
   window.addEventListener('keydown', onKeydown)
 })
 
@@ -687,6 +760,11 @@ onUnmounted(() => {
 })
 
 function onKeydown(event: KeyboardEvent) {
+  // 捕获快捷键组合时按键全部归捕获逻辑：Esc 只退出捕获，不收起面板
+  if (capturingHotkey.value) {
+    captureHotkeyKeydown(event)
+    return
+  }
   if (event.key === 'Escape') void close()
 }
 </script>
@@ -822,6 +900,32 @@ function onKeydown(event: KeyboardEvent) {
               <span class="setting-note">
                 {{ autostart.available ? row.note : `${row.note}（当前是开发构建，开关不可用）` }}
               </span>
+            </template>
+
+            <!-- 截屏快捷键：点「更改」后下一个按键就是新组合；「不使用」是明确取消 -->
+            <template v-else-if="row.kind === 'shot-hotkey'">
+              <span v-if="capturingHotkey" class="setting-value">按下新的组合键…（Esc 取消）</span>
+              <span v-else class="setting-value">
+                {{ shotHotkey?.label ?? '未设置' }}
+              </span>
+              <span v-if="capturingHotkey" class="segment">
+                <button type="button" :disabled="busy" @click="cancelHotkeyCapture">算了</button>
+              </span>
+              <span v-else class="segment">
+                <button type="button" :disabled="busy" @click="startHotkeyCapture">更改</button>
+                <button
+                  type="button"
+                  :disabled="busy || shotHotkey?.label === null"
+                  @click="commitHotkey(null)"
+                >
+                  不使用
+                </button>
+              </span>
+              <span v-if="hotkeyHint" class="setting-note is-warn">{{ hotkeyHint }}</span>
+              <span v-else-if="hotkeyOccupied" class="setting-note is-warn">
+                这个组合被别的程序占着，现在按不响；换一个，或先把占它的程序让开。
+              </span>
+              <span class="setting-note">{{ row.note }}</span>
             </template>
 
             <!-- 虚拟像素：带一把 10 vpx 的尺子，等效值直接写出来 -->

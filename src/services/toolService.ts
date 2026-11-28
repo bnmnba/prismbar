@@ -33,24 +33,29 @@ export const copyHex = (hex: string) => invoke<void>('color_copy_hex', { hex })
 // 截屏
 // ---------------------------------------------------------------------------
 
-export const SHOT_TAKEN = 'shot:taken'
-/** 抓帧或两条去向都失败，载荷是一句文案（面板照实写）。 */
+/** 框选截屏没做成（抓帧失败、贴图窗口建不起来），载荷是一句文案（面板照实写）。 */
 export const SHOT_FAILED = 'shot:failed'
 
-/** 一次截屏的结果：两条去向各自是否成功（只成一条时界面要说清是哪一条）。 */
-export interface ShotResult {
-  width: number
-  height: number
-  /** PNG 的绝对路径；`null` = 没存成 */
-  file: string | null
-  /** 是否真的进了剪贴板 */
-  copied: boolean
-}
-
+/**
+ * 快捷键的当前状态。`label` 为空 = 未设置（用户取消）；
+ * 有 label 而 `registered: false` = 被别的程序占着。
+ */
 export interface HotkeyState {
-  label: string
-  /** `false` = 组合键被别的程序占着，界面上要说明 */
+  label: string | null
   registered: boolean
 }
 
+/** 一次快捷键组合。修饰键里要有 Ctrl、Alt 或 Win 至少一个；`vk` 是 Win32 虚拟键码。 */
+export interface HotkeyCombo {
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+  win: boolean
+  vk: number
+}
+
 export const getShotHotkey = () => invoke<HotkeyState>('shot_hotkey')
+
+/** 改或取消快捷键（`null` = 取消）。返回值是注册后的最终状态，直接回填。 */
+export const setShotHotkey = (combo: HotkeyCombo | null) =>
+  invoke<HotkeyState>('shot_hotkey_set', { combo: combo ?? null })

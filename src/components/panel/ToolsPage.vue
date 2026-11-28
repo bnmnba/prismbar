@@ -3,13 +3,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { TOOLS } from '../../modules/host/toolCatalog'
-import {
-  SHOT_FAILED,
-  SHOT_TAKEN,
-  getShotHotkey,
-  openTool,
-} from '../../services/toolService'
-import type { HotkeyState, ShotResult } from '../../services/toolService'
+import { SHOT_FAILED, getShotHotkey, openTool } from '../../services/toolService'
+import type { HotkeyState } from '../../services/toolService'
 import { RECORD_REGION, beginOverlay } from '../../services/overlayService'
 import type { RecordRegion } from '../../services/overlayService'
 import { SHOT_PINNED } from '../../services/pinService'
@@ -30,24 +25,15 @@ const note = ref<string | null>(null)
 const hotkey = ref<HotkeyState | null>(null)
 const unlisteners: UnlistenFn[] = []
 
-/** 快捷键那一行：注册失败就说失败，不显示一个按不响的组合键。 */
+/** 快捷键那一行：未设置 / 被占用都照实说；组合本身在「我的 → 应用设置」里改。 */
 const hotkeyText = computed(() => {
   const state = hotkey.value
   if (state === null) return '正在读快捷键…'
-  const key = state.label
+  if (state.label === null) return '截屏快捷键未设置；可在「我的 → 应用设置」里改。'
   return state.registered
-    ? `整屏截屏：${key}（不用先开面板）`
-    : `整屏截屏：${key} 被别的程序占着，只剩框选`
+    ? `框选截屏：${state.label}（不用先开面板）`
+    : `框选截屏：${state.label} 被别的程序占着，按不响`
 })
-
-/** 一次截屏的结果：两条去向各自成句，缺哪条说哪条。 */
-function describeShot(result: ShotResult): string {
-  const size = `已截取 ${result.width} × ${result.height}`
-  if (result.copied && result.file !== null) return `${size}，已复制并存了一份 PNG。`
-  if (result.copied) return `${size}，已复制；存文件失败，见日志。`
-  if (result.file !== null) return `${size}，已存 PNG；剪贴板被别的程序占着。`
-  return `${size}，但两条去向都没成。`
-}
 
 /**
  * 开一个工具。两种形态由目录里那条声明决定，这里不按 id 写分支：
@@ -74,10 +60,6 @@ async function open(tool: (typeof TOOLS)[number]) {
 onMounted(async () => {
   // 面板只是隐藏、不销毁，所以这些监听会一直在：抓完屏面板自己回来，回执已经在等
   unlisteners.push(
-    await listen<ShotResult>(SHOT_TAKEN, (event) => {
-      failure.value = null
-      note.value = describeShot(event.payload)
-    }),
     await listen<string>(SHOT_FAILED, (event) => {
       note.value = null
       failure.value = `截屏失败：${event.payload}`
