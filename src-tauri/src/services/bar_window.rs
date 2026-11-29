@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
+use crate::services::i18n;
+
 use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -249,7 +251,7 @@ fn run_window(app: AppHandle, ready: mpsc::Sender<Result<(), String>>) {
         painted: None,
     });
     let pointer = Box::into_raw(ui);
-    let title = utf16("彩虹柱");
+    let title = utf16(i18n::text("彩虹柱", "Prismbar"));
 
     // SAFETY: 句柄与指针都在本函数/消息泵内成对创建与释放；`ui` 的所有权交给
     // `WM_NCCREATE`（挂在 GWLP_USERDATA 上），在 `WM_NCDESTROY` 里收回。

@@ -3,6 +3,7 @@
 //! 一个组合 = 修饰键位 + 一个虚拟键码（Win32 `VK_*`）。存档里是一份 JSON 对象，
 //! `null` = 不注册快捷键（用户明确取消，与"还没设过"是两回事）。
 
+use crate::models::lang::Lang;
 use serde::{Deserialize, Serialize};
 
 /// 修饰键与键码的组合。序列化字段名用 camelCase，与前端同一份形状。
@@ -73,7 +74,10 @@ impl HotkeyCombo {
     }
 
     /// 给人看的写法：`Ctrl+Alt+S`。认不出的键码写十六进制，不编名字。
-    pub fn label(self) -> String {
+    ///
+    /// `lang` 只影响小键盘那几个键名（`数字键盘1` / `Num1`）——修饰键与字母在两种界面里
+    /// 都写同一串拉丁字母（ADR-020 §3.2）。
+    pub fn label(self, lang: Lang) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.ctrl {
             parts.push("Ctrl".into());
@@ -87,7 +91,7 @@ impl HotkeyCombo {
         if self.win {
             parts.push("Win".into());
         }
-        parts.push(key_name(self.vk));
+        parts.push(key_name(self.vk, lang));
         parts.join("+")
     }
 }
@@ -96,12 +100,19 @@ impl HotkeyCombo {
 const VK_S: u32 = 0x53;
 
 /// 常用键码的名字。认不出的一律写 `VK(0x??)`，不猜。
-fn key_name(vk: u32) -> String {
+fn key_name(vk: u32, lang: Lang) -> String {
     match vk {
         0x21..=0x2A => format!("VK({vk:#x})"), // 翻页与 End 一类，出现概率低，不逐一命名
         0x30..=0x39 => char::from_u32(vk).unwrap_or('?').to_string(),
         0x41..=0x5A => char::from_u32(vk).unwrap_or('?').to_string(),
-        0x60..=0x69 => format!("数字键盘{}", vk - 0x60),
+        0x60..=0x69 => {
+            let digit = vk - 0x60;
+            if lang.is_en() {
+                format!("Num{digit}")
+            } else {
+                format!("数字键盘{digit}")
+            }
+        }
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0xBA => ";".to_string(),
         0xBB => "=".to_string(),
@@ -148,15 +159,28 @@ mod tests {
 
     #[test]
     fn label_names_the_common_keys() {
-        assert_eq!(HotkeyCombo::default_combo().label(), "Ctrl+Alt+S");
+        assert_eq!(HotkeyCombo::default_combo().label(Lang::Zh), "Ctrl+Alt+S");
         assert_eq!(
-            HotkeyCombo { ctrl: false, alt: true, shift: false, win: false, vk: 0x70 }.label(),
+            HotkeyCombo { ctrl: false, alt: true, shift: false, win: false, vk: 0x70 }
+                .label(Lang::Zh),
             "Alt+F1"
         );
         // 认不出的写十六进制，不编名字
         assert_eq!(
-            HotkeyCombo { ctrl: true, alt: false, shift: false, win: false, vk: 0xFF }.label(),
+            HotkeyCombo { ctrl: true, alt: false, shift: false, win: false, vk: 0xFF }
+                .label(Lang::Zh),
             "Ctrl+VK(0xff)"
+        );
+        // 只有小键盘那几个键名随语言变
+        assert_eq!(
+            HotkeyCombo { ctrl: true, alt: false, shift: false, win: false, vk: 0x61 }
+                .label(Lang::Zh),
+            "Ctrl+数字键盘1"
+        );
+        assert_eq!(
+            HotkeyCombo { ctrl: true, alt: false, shift: false, win: false, vk: 0x61 }
+                .label(Lang::En),
+            "Ctrl+Num1"
         );
     }
 }

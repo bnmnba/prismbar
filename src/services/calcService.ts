@@ -9,6 +9,8 @@
  * 并用 `exact: false` 如实标注：近似值不许冒充精确值。
  */
 
+import { t } from '../i18n'
+
 /** 除不尽时保留的小数位数。20 位足够分开人的心算，也不会把结果行撑破。 */
 export const DECIMAL_SCALE = 20
 
@@ -44,7 +46,7 @@ function gcd(a: bigint, b: bigint): bigint {
 /** 约分，并把符号收到分子上：之后只判一处正负。 */
 function fraction(numerator: bigint, denominator: bigint): Rational {
   if (denominator === 0n) {
-    throw new Error('除数不能为零')
+    throw new Error(t('calc.err.divZero'))
   }
 
   const sign = denominator < 0n ? -1n : 1n
@@ -91,7 +93,7 @@ function multiply(a: Rational, b: Rational): Rational {
 
 function divide(a: Rational, b: Rational): Rational {
   if (b.numerator === 0n) {
-    throw new Error('除数不能为零')
+    throw new Error(t('calc.err.divZero'))
   }
 
   return fraction(a.numerator * b.denominator, a.denominator * b.numerator)
@@ -181,7 +183,7 @@ class Parser {
       const result = this.expression()
 
       if (this.consume() !== ')') {
-        throw new Error('括号不匹配')
+        throw new Error(t('calc.err.parens'))
       }
 
       return result
@@ -217,7 +219,7 @@ class Parser {
     }
 
     if (!hasDigit) {
-      throw new Error(`第 ${start + 1} 个字符不是数字`)
+      throw new Error(t('calc.err.notDigit', { n: start + 1 }))
     }
 
     return parseNumber(this.input.slice(start, this.position))
@@ -225,7 +227,7 @@ class Parser {
 
   parse(): Rational {
     if (this.input.trim() === '') {
-      throw new Error('算式不能为空')
+      throw new Error(t('calc.err.empty'))
     }
 
     const result = this.expression()
@@ -233,7 +235,7 @@ class Parser {
 
     if (this.position !== this.input.length) {
       const char = this.input[this.position] ?? ''
-      throw new Error(`第 ${this.position + 1} 个字符不认识：「${char}」`)
+      throw new Error(t('calc.err.unknownChar', { n: this.position + 1, char }))
     }
 
     return result
@@ -313,6 +315,6 @@ export function calculate(expression: string): CalcResult {
     return { ok: true, ...toDecimal(value) }
   } catch (error) {
     // 这里 catch 的是"用户敲错了"：文案原样交给界面显示，不是异常，不写 error 日志。
-    return { ok: false, message: error instanceof Error ? error.message : '算式无法解析' }
+    return { ok: false, message: error instanceof Error ? error.message : t('calc.err.unparsable') }
   }
 }

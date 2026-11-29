@@ -4,6 +4,7 @@ pub mod bar_service;
 pub mod bar_window;
 pub mod clock_service;
 pub mod color_service;
+pub mod i18n;
 pub mod mask_service;
 pub mod mask_window;
 pub mod overlay_service;

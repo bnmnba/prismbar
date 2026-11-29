@@ -24,6 +24,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::models::anchor::Rect;
 use crate::services::color_service::{self, Capture, Hidden};
+use crate::services::i18n;
 use crate::services::window_pool::{self, Kind};
 use crate::services::{mask_window, pin_service, window_service};
 
@@ -175,10 +176,16 @@ pub fn begin(app: &AppHandle, mode: Mode) -> Result<(), String> {
             // 遮屏连着来两次（两个阶段都在几秒内结束）只重新计时，不重建窗口
             if !(open.mode == Mode::Mask && mode == Mode::Mask) {
                 return Err(match open.mode {
-                    Mode::Mask => "正在遮屏，等它结束再试".to_string(),
-                    Mode::Pick => "已经在取色了".to_string(),
-                    Mode::Shot | Mode::Record => "已经在框选了".to_string(),
-                });
+                    Mode::Mask => i18n::text(
+                        "正在遮屏，等它结束再试",
+                        "The screen is masked; try again when it ends",
+                    ),
+                    Mode::Pick => i18n::text("已经在取色了", "Already picking a color"),
+                    Mode::Shot | Mode::Record => {
+                        i18n::text("已经在框选了", "Already selecting a region")
+                    }
+                }
+                .to_string());
             }
         }
 
@@ -346,7 +353,11 @@ fn close_with(app: &AppHandle, reason: CloseReason, mut error: Option<String>) -
             let payload = if reason == CloseReason::Cancelled {
                 None
             } else {
-                Some(error.take().unwrap_or_else(|| "取色没成".to_string()))
+                Some(
+                    error
+                        .take()
+                        .unwrap_or_else(|| i18n::text("取色没成", "Color picking failed").to_string()),
+                )
             };
             if let Err(failed) = app.emit(color_service::PICK_CANCELLED, payload) {
                 eprintln!("[prismbar] 广播取色取消失败：{failed}");
@@ -355,7 +366,8 @@ fn close_with(app: &AppHandle, reason: CloseReason, mut error: Option<String>) -
 
         // 框选截屏失败不能只留一行日志：面板是入口，也是唯一能说清的地方（ADR-017 §4.2）
         if session.mode == Mode::Shot && reason == CloseReason::Error {
-            let text = error.unwrap_or_else(|| "截屏没成".to_string());
+            let text = error
+                .unwrap_or_else(|| i18n::text("截屏没成", "Screenshot failed").to_string());
             if let Err(failed) = app.emit(color_service::SHOT_FAILED, text) {
                 eprintln!("[prismbar] 广播截屏失败原因失败：{failed}");
             }

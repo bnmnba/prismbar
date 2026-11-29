@@ -4,6 +4,7 @@ import { getTodoBoard, saveTodoBoard } from '../../services/todoService'
 import type { TodoBoard, TodoItem } from '../../services/todoService'
 import { newId } from '../../services/id'
 import { formatMoment } from '../../services/format'
+import { t } from '../../i18n'
 import '../../styles/panel-page.css'
 
 /**
@@ -43,7 +44,7 @@ async function commit(next: TodoBoard) {
     board.value = await saveTodoBoard(next)
   } catch (error) {
     console.error('[prismbar] 保存待办失败', error)
-    failed.value = typeof error === 'string' ? error : '保存待办失败'
+    failed.value = typeof error === 'string' ? error : t('todo.saveFailed')
   } finally {
     busy.value = false
   }
@@ -162,7 +163,7 @@ onMounted(async () => {
     board.value = await getTodoBoard()
   } catch (error) {
     console.error('[prismbar] 读取待办失败', error)
-    failed.value = '读取待办失败'
+    failed.value = t('todo.loadFailed')
   }
 })
 
@@ -178,15 +179,15 @@ onUnmounted(() => {
         v-model="draft"
         class="pg-field"
         type="text"
-        placeholder="要做什么"
+        :placeholder="t('todo.placeholder')"
         :disabled="busy"
         @keydown.enter.prevent="addTodo"
       />
       <button class="pg-btn" type="button" :disabled="busy || draft.trim() === ''" @click="addTodo">
-        添加
+        {{ t('todo.add') }}
       </button>
     </div>
-    <p class="pg-note">新条目加到末尾；要提优先级就按那一行的 ⇧。</p>
+    <p class="pg-note">{{ t('todo.note') }}</p>
 
     <p v-if="failed !== null" class="pg-note is-error">{{ failed }}</p>
 
@@ -195,7 +196,7 @@ onUnmounted(() => {
         <button
           class="pg-icon"
           type="button"
-          title="置顶"
+          :title="t('todo.pin')"
           :disabled="busy || index === 0"
           @click="pin(item.id)"
         >
@@ -212,41 +213,43 @@ onUnmounted(() => {
           @keydown.enter.prevent="commitEdit(item)"
           @keydown.esc.prevent="cancelEdit"
         />
-        <span v-else class="text" title="点一下可改文字" @click="startEdit(item)">
+        <span v-else class="text" :title="t('todo.edit')" @click="startEdit(item)">
           {{ item.text }}
         </span>
 
-        <button class="pg-icon" type="button" title="完成" @click="complete(item.id)">✓</button>
+        <button class="pg-icon" type="button" :title="t('todo.done')" @click="complete(item.id)">
+          ✓
+        </button>
         <button
           class="pg-icon is-danger"
           type="button"
-          title="删除"
+          :title="t('todo.remove')"
           @click="remove(item.id)"
         >
           ✕
         </button>
       </li>
     </ul>
-    <p v-if="board.items.length === 0" class="pg-empty">还没有待办，在上面加一条。</p>
+    <p v-if="board.items.length === 0" class="pg-empty">{{ t('todo.empty') }}</p>
 
     <div class="history">
       <button class="pg-btn is-ghost" type="button" @click="historyOpen = !historyOpen">
-        已完成 {{ board.done.length }} 条 {{ historyOpen ? '▾' : '▸' }}
+        {{ t('todo.history', { n: board.done.length }) }} {{ historyOpen ? '▾' : '▸' }}
       </button>
 
       <template v-if="historyOpen">
-        <p v-if="board.done.length === 0" class="pg-note">还没有已完成的记录。</p>
+        <p v-if="board.done.length === 0" class="pg-note">{{ t('todo.historyEmpty') }}</p>
         <ul v-else class="list">
           <li v-for="item in doneSorted" :key="item.id" class="pg-row is-done">
             <span class="text">{{ item.text }}</span>
             <span class="stamp">{{ formatMoment(item.doneAt) }}</span>
-            <button class="pg-icon" type="button" title="恢复到待办末尾" @click="restore(item.id)">
+            <button class="pg-icon" type="button" :title="t('todo.restore')" @click="restore(item.id)">
               ↩
             </button>
             <button
               class="pg-icon is-danger"
               type="button"
-              title="从历史里彻底删除"
+              :title="t('todo.dropDone')"
               @click="dropDone(item.id)"
             >
               ✕
@@ -260,7 +263,7 @@ onUnmounted(() => {
           :disabled="busy"
           @click="clearDone"
         >
-          {{ confirmingClear ? '确认清空历史？再按一次' : '清空历史' }}
+          {{ confirmingClear ? t('todo.clearConfirm') : t('todo.clear') }}
         </button>
       </template>
     </div>

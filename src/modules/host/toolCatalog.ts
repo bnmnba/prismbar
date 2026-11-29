@@ -1,13 +1,18 @@
+import { t } from '../../i18n'
+
 /**
  * 工具箱里的工具（ADR-015）。
  *
  * 这里只写「有哪些工具、叫什么、现在能不能开」：窗口尺寸在 Rust 的 `tool_service`
  * （窗口几何是系统副作用），卡片外观在页面里。
+ *
+ * 名字与说明存的是**键**而不是句子（ADR-020 §3.1）：这个数组在模块加载时求值一次，
+ * 存句子的话切语言不会跟着变。
  */
 export interface ToolEntry {
   id: string
-  name: string
-  summary: string
+  nameKey: string
+  summaryKey: string
   /** `false` = 卡片可见但不可点，summary 里写清还没做什么 */
   ready: boolean
   /**
@@ -27,22 +32,28 @@ export interface ToolEntry {
 export const TOOLS: ToolEntry[] = [
   {
     id: 'color',
-    name: '取色',
-    summary: '吸管取屏幕颜色；附 26 个世界名色',
+    nameKey: 'tools.color.name',
+    summaryKey: 'tools.color.summary',
     ready: true,
   },
   {
     id: 'shot',
-    name: '截屏',
-    summary: '框选一块，贴到屏上：可拖、可复制、可存 PNG',
+    nameKey: 'tools.shot.name',
+    summaryKey: 'tools.shot.summary',
     ready: true,
     overlay: 'shot',
   },
   {
     id: 'record',
-    name: '录屏',
-    summary: '只框选区：录制本体还没做（要先抓帧，再编码成 MP4）',
+    nameKey: 'tools.record.name',
+    summaryKey: 'tools.record.summary',
     ready: true,
     overlay: 'record',
   },
 ]
+
+/** 卡片的标题。 */
+export const toolName = (tool: ToolEntry) => t(tool.nameKey)
+
+/** 卡片下面那行说明。 */
+export const toolSummary = (tool: ToolEntry) => t(tool.summaryKey)

@@ -12,6 +12,7 @@ import {
   overlayPointer,
 } from '../services/overlayService'
 import type { OverlayMode, OverlayRect } from '../services/overlayService'
+import { t } from '../i18n'
 
 /**
  * 覆盖层（ADR-017）。一个窗口铺满虚拟屏，三种用途：
@@ -52,11 +53,12 @@ const sizeText = computed(() => {
 })
 
 const hintText = computed(() => {
-  const verb = mode.value === 'record' ? '录制' : '截取'
   if (!selecting.value) return ''
+  // 两句话一对：还没画出选区时是"怎么画"，画完之后是"怎么确认"
+  const area = mode.value === 'record' ? 'record' : 'shot'
   return rect.value === null
-    ? `拖出要${verb}的区域 · 右键或 Esc 取消`
-    : 'Enter 或双击确认 · 拖一个新矩形重来 · Esc 取消'
+    ? t(`overlay.${area}.drag`)
+    : t(`overlay.${area}.confirm`)
 })
 
 /**

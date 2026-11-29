@@ -9,6 +9,7 @@
  * 所以这里没有方向字段，也没有第二条渲染路径。
  */
 import { invoke } from '@tauri-apps/api/core'
+import { t } from '../i18n'
 import { formatSpan } from './format'
 
 export interface ClockItem {
@@ -34,15 +35,29 @@ export interface ClockBoard {
  */
 export type ClockUnit = 'second' | 'minute' | 'hour' | 'day' | 'month' | 'year'
 
-/** 表单里的单位顺序：从短到长，与读数「秒分时天月年」的语感一致。 */
-export const CLOCK_UNITS: readonly { key: ClockUnit; label: string }[] = [
-  { key: 'second', label: '秒' },
-  { key: 'minute', label: '分' },
-  { key: 'hour', label: '时' },
-  { key: 'day', label: '天' },
-  { key: 'month', label: '月' },
-  { key: 'year', label: '年' },
+/**
+ * 表单里的单位顺序：从短到长，与读数「秒分时天月年」的语感一致。
+ *
+ * 做成函数：标签要跟界面语言走，常量表在模块加载时就把语言定死了（ADR-020 §3.1）。
+ */
+const CLOCK_UNIT_KEYS: readonly ClockUnit[] = [
+  'second',
+  'minute',
+  'hour',
+  'day',
+  'month',
+  'year',
 ]
+
+/** 单位在表单里的显示名（`秒` / `sec`）。 */
+function clockUnitLabel(unit: ClockUnit): string {
+  return t(`clock.unit.${unit}`)
+}
+
+/** 下拉框的选项：`[{ key, label }]`，每次调用现取标签。 */
+export function clockUnits(): { key: ClockUnit; label: string }[] {
+  return CLOCK_UNIT_KEYS.map((key) => ({ key, label: clockUnitLabel(key) }))
+}
 
 /** 计时数据变了（上柱、起点、增删）。柱窗口据此重排。 */
 export const CLOCK_CHANGED = 'clock:changed'
@@ -168,7 +183,12 @@ export function readClock(item: ClockItem, nowMs: number): ClockReading {
 
   // 没有周期 = 没有终点：只有"已过多久"，永远不会到点，也就永远不会满格
   if (item.durationSeconds === null) {
-    return { text: `已过 ${formatSpan(elapsedMs)}`, fill: 0, near: false, overdue: false }
+    return {
+      text: t('clock.readingElapsed', { span: formatSpan(elapsedMs) }),
+      fill: 0,
+      near: false,
+      overdue: false,
+    }
   }
 
   const totalMs = item.durationSeconds * 1_000
@@ -176,11 +196,16 @@ export function readClock(item: ClockItem, nowMs: number): ClockReading {
 
   if (remainMs <= 0) {
     // 超过目标不清零、不回卷：用户要读的正是"已经超了多久"
-    return { text: `已过 ${formatSpan(-remainMs)}`, fill: 1, near: false, overdue: true }
+    return {
+      text: t('clock.readingElapsed', { span: formatSpan(-remainMs) }),
+      fill: 1,
+      near: false,
+      overdue: true,
+    }
   }
 
   return {
-    text: `还有 ${formatSpan(remainMs)}`,
+    text: t('clock.readingLeft', { span: formatSpan(remainMs) }),
     // 起点被推到此刻之后（只有系统时间被往回调才可能）会让已过为负，夹到 0
     fill: clamp01(elapsedMs / totalMs),
     // 原先是固定三天，25 分钟的一轮会一直亮着；改成"最后五分之一"，

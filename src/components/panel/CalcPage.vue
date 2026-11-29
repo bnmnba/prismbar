@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { DECIMAL_SCALE, calculate } from '../../services/calcService'
 import type { CalcOutcome } from '../../services/calcService'
+import { t } from '../../i18n'
 import '../../styles/panel-page.css'
 
 /**
@@ -76,9 +77,11 @@ const feedText = computed(() => {
   if (failure.value !== null) return failure.value
   const result = outcome.value
   if (result !== null) {
-    return result.exact ? '精确值' : `除不尽，四舍五入保留 ${DECIMAL_SCALE} 位小数`
+    return result.exact
+      ? t('calc.exact')
+      : t('calc.rounded', { n: DECIMAL_SCALE })
   }
-  return '= 之后按字符键就是新算式；C 清空。× ÷ − 与 * / - 等同，括号可嵌套。'
+  return t('calc.help')
 })
 
 const feedFailed = computed(() => failure.value !== null)
@@ -182,7 +185,7 @@ onMounted(() => {
         v-model="expression"
         class="pg-field expr"
         type="text"
-        placeholder="1 + 2 × (3 − 4)"
+        :placeholder="t('calc.placeholder')"
         spellcheck="false"
         autocomplete="off"
         maxlength="1000"

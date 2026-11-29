@@ -15,6 +15,7 @@
 use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::models::anchor::Rect;
+use crate::services::i18n;
 use crate::services::window_pool::{self, Kind};
 use crate::services::{overlay_service, window_service};
 
@@ -95,7 +96,7 @@ pub(crate) fn build(app: &AppHandle, index: usize) -> Result<WebviewWindow, Stri
     config.label = label(index);
     // 标题只给探针脚本与任务管理器看（不进任务栏）：遮屏窗口不是"覆盖层"，
     // 用同一个标题会让 window.ps1 之类按标题认窗口的地方分不清谁是谁。
-    config.title = "彩虹柱 · 遮屏".to_string();
+    config.title = i18n::text("彩虹柱 · 遮屏", "Prismbar · Break mask").to_string();
 
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())

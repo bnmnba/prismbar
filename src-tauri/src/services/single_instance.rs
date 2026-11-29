@@ -79,14 +79,21 @@ fn is_sharing_violation(error: &std::io::Error) -> bool {
 }
 
 /// 被拦下来时只提示，不唤起面板、不静默退出（ADR-016 §4）。
-pub fn warn_already_running() {
+///
+/// `lang` 由调用方给：这条提示发生在 `SettingsStore` 建起来之前，那时只有
+/// "读一眼存档"这一个办法知道用户选过哪种语言（`settings_service::read_language`）。
+pub fn warn_already_running(lang: crate::services::i18n::Lang) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
         };
 
-        let text = wide("Prismbar 已经在运行，无需重复启动。");
+        let text = wide(if lang.is_en() {
+            "Prismbar is already running."
+        } else {
+            "Prismbar 已经在运行，无需重复启动。"
+        });
         let caption = wide("Prismbar");
         // SAFETY: 两个指针都指向本函数内有效的 NUL 结尾宽字符串；弹窗模态、同步返回。
         unsafe {
@@ -99,7 +106,10 @@ pub fn warn_already_running() {
         }
     }
     #[cfg(not(windows))]
-    eprintln!("[prismbar] 已经在运行，无需重复启动");
+    {
+        let _ = lang;
+        eprintln!("[prismbar] 已经在运行，无需重复启动");
+    }
 }
 
 /// 转成 NUL 结尾的 UTF-16。`encode_utf16` 而不是 `to_wide` 之类：标准库够了，不引依赖。

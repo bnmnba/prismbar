@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { t } from '../i18n'
 
 /**
  * 计时状态（ADR-004 §2）。前端**只渲染这里的值**，不缓任何时刻做倒计时，
@@ -50,9 +51,17 @@ export const stopTimer = () => invoke<TimerView>('timer_stop')
 export const skipTimer = () => invoke<TimerView>('timer_skip')
 export const resetTimer = () => invoke<TimerView>('timer_reset')
 
-/** 阶段的中文名。术语以 GLOSSARY §2 为准（短休 / 长休，不是"短休息"）。 */
-export const PHASE_LABEL: Record<TimerPhase, string> = {
-  focus: '专注',
-  short_break: '短休',
-  long_break: '长休',
+/**
+ * 阶段名。术语以 GLOSSARY §2 为准（短休 / 长休，不是"短休息"）。
+ *
+ * 做成函数而不是常量表：常量表在模块加载时就定死了语言，切语言不会重算（ADR-020 §3.1）。
+ */
+export function phaseLabel(phase: TimerPhase): string {
+  return t(PHASE_KEY[phase])
+}
+
+const PHASE_KEY: Record<TimerPhase, string> = {
+  focus: 'phase.focus',
+  short_break: 'phase.short',
+  long_break: 'phase.long',
 }

@@ -365,7 +365,7 @@ fn copy_dib(_capture: &Capture) -> Result<(), String> {
     Err("剪贴板目前只在 Windows 上实现".to_string())
 }
 
-/// 存 PNG 到 `图片\Prismbar\截屏-YYYYMMDD-HHmmss.png`。
+/// 存 PNG 到 `图片\Prismbar\截屏-YYYYMMDD-HHmmss.png`（英文界面是 `screenshot-…`，ADR-020）。
 ///
 /// 放图片目录而不是配置目录：截屏是用户产物，不是应用的私有状态。文件名带本地时间，
 /// 同一秒里截两张会覆盖前一张——这个概率比"加序号要维护计数"更小，先接受。
@@ -375,7 +375,7 @@ pub(crate) fn save_png(app: &AppHandle, capture: &Capture) -> Result<String, Str
     let dir = default_save_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建目录 {} 失败：{e}", dir.display()))?;
 
-    let path = dir.join(format!("截屏-{}.png", local_stamp()));
+    let path = dir.join(format!("{}-{}.png", file_stem_prefix(), local_stamp()));
     save_png_at(capture, &path)?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -391,7 +391,13 @@ pub(crate) fn default_save_dir(app: &AppHandle) -> Result<std::path::PathBuf, St
 
 /// 贴图「保存」弹对话框时的默认文件名（本地时间）。
 pub(crate) fn suggested_file_name() -> String {
-    format!("截屏-{}.png", local_stamp())
+    format!("{}-{}.png", file_stem_prefix(), local_stamp())
+}
+
+/// 截屏产物的文件名前缀（ADR-020 §3.2）。中文界面是「截屏」，英文界面是 `screenshot`——
+/// 文件名是用户会看到、会拖去别处的东西，写成拼音两种界面里都读不顺。
+fn file_stem_prefix() -> &'static str {
+    crate::services::i18n::text("截屏", "screenshot")
 }
 
 /// 把像素编成 PNG 落到调用者给的路径。落点与文件名由调用方决定——
@@ -878,13 +884,11 @@ fn apply_combo(app: &AppHandle, id: i32) {
         Some(combo) => {
             // SAFETY: 注册与注销成对，句柄为空表示挂在本线程队列上。
             let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), id, combo.modifiers(), combo.vk) } != 0;
+            let label = combo.label(crate::services::i18n::current());
             if !ok {
-                eprintln!(
-                    "[prismbar] 注册截屏快捷键 {} 失败：可能被其他程序占用",
-                    combo.label()
-                );
+                eprintln!("[prismbar] 注册截屏快捷键 {label} 失败：可能被其他程序占用");
             }
-            (Some(combo.label()), ok)
+            (Some(label), ok)
         }
     };
 

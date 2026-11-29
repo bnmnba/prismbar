@@ -16,7 +16,7 @@ import TodoPage from '../components/panel/TodoPage.vue'
 import ToolsPage from '../components/panel/ToolsPage.vue'
 import type { ConfigValues } from '../services/timerService'
 import {
-  PHASE_LABEL,
+  phaseLabel,
   TIMER_STATE_CHANGED,
   TIMER_TICK,
   getTimerState,
@@ -35,8 +35,16 @@ import {
   normalizeOrder,
   reorderModules,
 } from '../services/moduleService'
-import { exitApp, getAutostart, setAutostart } from '../services/systemService'
+import {
+  APP_LANGUAGE_CHANGED,
+  exitApp,
+  getAutostart,
+  setAutostart,
+  setLanguage,
+} from '../services/systemService'
 import type { AutostartState } from '../services/systemService'
+import { LANG_NAMES, LANGS, locale, setLocale, t } from '../i18n'
+import type { Lang } from '../i18n'
 import { getShotHotkey, setShotHotkey } from '../services/toolService'
 import type { HotkeyCombo, HotkeyState } from '../services/toolService'
 import {
@@ -158,7 +166,7 @@ const tenVpxPhysical = computed(() =>
 const phaseText = computed(() => {
   const state = timer.value
   if (state === null) return '—'
-  return PHASE_LABEL[state.phase]
+  return phaseLabel(state.phase)
 })
 
 const elapsedText = computed(() =>
@@ -167,7 +175,9 @@ const elapsedText = computed(() =>
 const fillPercentText = computed(() =>
   timer.value === null ? '—' : `${(timer.value.fill * 100).toFixed(2)}%`,
 )
-const todayText = computed(() => (timer.value === null ? '—' : `${timer.value.todayRounds} 个`))
+const todayText = computed(() =>
+  timer.value === null ? '—' : t('panel.facts.todayValue', { n: timer.value.todayRounds }),
+)
 
 /**
  * 计时操作。结果直接回填：Rust 返回的就是权威快照，前端不自己推算下一秒
@@ -212,6 +222,7 @@ interface Row {
     | 'toggle'
     | 'inline'
     | 'shot-hotkey'
+    | 'lang'
   value: string | null
   note: string | null
   min: number
@@ -224,9 +235,14 @@ interface Row {
   fields: string[]
 }
 
+/** 有 `noteKey` 的项，`null` 表示这一行没有注解。 */
+function noteOf(item: { noteKey: string | null }): string | null {
+  return item.noteKey === null ? null : t(item.noteKey)
+}
+
 function toRow(item: ModuleSettingItem): Row {
   const base: Row = {
-    label: item.label,
+    label: t(item.labelKey),
     kind: 'text',
     value: null,
     note: null,
@@ -243,32 +259,34 @@ function toRow(item: ModuleSettingItem): Row {
     case 'text':
       return { ...base, value: item.value }
     case 'readonly':
-      return { ...base, kind: 'readonly', note: item.note }
+      return { ...base, kind: 'readonly', note: noteOf(item) }
     case 'version':
       return { ...base, kind: 'version' }
+    case 'lang':
+      return { ...base, kind: 'lang', note: noteOf(item) }
     case 'autostart':
-      return { ...base, kind: 'autostart', note: item.note }
+      return { ...base, kind: 'autostart', note: noteOf(item) }
     case 'shot-hotkey':
-      return { ...base, kind: 'shot-hotkey', note: item.note }
+      return { ...base, kind: 'shot-hotkey', note: noteOf(item) }
     case 'scale':
-      return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: item.note }
+      return { ...base, kind: 'scale', min: item.min, max: item.max, step: item.step, note: noteOf(item) }
     case 'area':
-      return { ...base, kind: 'area', note: item.note }
+      return { ...base, kind: 'area', note: noteOf(item) }
     case 'minutes':
-      return { ...base, kind: 'minutes', key: item.key, note: item.note }
+      return { ...base, kind: 'minutes', key: item.key, note: noteOf(item) }
     case 'count':
-      return { ...base, kind: 'count', key: item.key, note: item.note }
+      return { ...base, kind: 'count', key: item.key, note: noteOf(item) }
     case 'seconds':
-      return { ...base, kind: 'seconds', key: item.key, note: item.note }
+      return { ...base, kind: 'seconds', key: item.key, note: noteOf(item) }
     case 'toggle':
-      return { ...base, kind: 'toggle', key: item.key, note: item.note }
+      return { ...base, kind: 'toggle', key: item.key, note: noteOf(item) }
     case 'inline':
       return {
         ...base,
         kind: 'inline',
-        template: item.template,
+        template: t(item.templateKey),
         fields: item.fields,
-        note: item.note,
+        note: noteOf(item),
       }
     case 'tick-width':
       return {
@@ -277,7 +295,7 @@ function toRow(item: ModuleSettingItem): Row {
         widthKind: 'tick',
         min: item.min,
         max: item.max,
-        note: item.note,
+        note: noteOf(item),
       }
     case 'guard-width':
       return {
@@ -286,7 +304,7 @@ function toRow(item: ModuleSettingItem): Row {
         widthKind: 'guard',
         min: item.min,
         max: item.max,
-        note: item.note,
+        note: noteOf(item),
       }
   }
 }
@@ -526,7 +544,7 @@ async function commitOrder(ids: string[]) {
     moduleOrder.value = normalizeOrder(await reorderModules(ids), declaredIds, tailIds)
   } catch (error) {
     console.error('[prismbar] 保存模块顺序失败', error)
-    orderError.value = '顺序没能存下来，仍是原来的顺序。'
+    orderError.value = t('panel.mine.orderFailed')
   } finally {
     busy.value = false
   }
@@ -561,6 +579,24 @@ async function nudge(kind: 'scale' | 'tick' | 'guard', delta: number) {
     applyScale(panelScale(next.scale))
   } catch (error) {
     console.error('[prismbar] 修改界面度量失败', error)
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * 换界面语言（ADR-020 §4）。落盘由 Rust 做，这里只把返回值交给 `setLocale`，
+ * 随后所有挂着的窗口都会收到 `app:language-changed` 自己重画。
+ *
+ * 不做乐观更新：写盘失败时界面停在原来的语言上，不会出现"看起来换了、重启又变回去"。
+ */
+async function chooseLanguage(next: Lang) {
+  if (busy.value || locale.value === next) return
+  busy.value = true
+  try {
+    setLocale(await setLanguage(next))
+  } catch (error) {
+    console.error('[prismbar] 切换界面语言失败', error)
   } finally {
     busy.value = false
   }
@@ -633,6 +669,18 @@ async function close() {
 // 截屏快捷键（应用设置页，ADR-015 §4）
 // ---------------------------------------------------------------------------
 
+/**
+ * 读一次快捷键。**换语言之后要重读**：键名里带语言（`Ctrl+Num1` ↔ `Ctrl+数字键盘1`），
+ * 那是 Rust 在命令出口按当时语言拼好的字符串，前端换字换不到它。
+ */
+async function refreshHotkey() {
+  try {
+    shotHotkey.value = await getShotHotkey()
+  } catch (error) {
+    console.error('[prismbar] 读取截屏快捷键失败', error)
+  }
+}
+
 /** 组合当前是否被别的程序占着：有组合但没注册上。 */
 const hotkeyOccupied = computed(
   () => shotHotkey.value !== null && shotHotkey.value.label !== null && !shotHotkey.value.registered,
@@ -686,7 +734,7 @@ function captureHotkeyKeydown(event: KeyboardEvent) {
   if (MODIFIER_CODES.has(event.code)) return
 
   if (!(event.ctrlKey || event.altKey || event.metaKey)) {
-    hotkeyHint.value = '组合里要有 Ctrl、Alt 或 Win 至少一个修饰键'
+    hotkeyHint.value = t('panel.hotkey.needModifier')
     return
   }
 
@@ -715,11 +763,7 @@ onMounted(async () => {
     console.error('[prismbar] 读取开机启动状态失败', error)
   }
 
-  try {
-    shotHotkey.value = await getShotHotkey()
-  } catch (error) {
-    console.error('[prismbar] 读取截屏快捷键失败', error)
-  }
+  await refreshHotkey()
 
   try {
     version.value = await getVersion()
@@ -732,6 +776,9 @@ onMounted(async () => {
   unlisteners.push(
     await listen(MODULE_REGISTRY_CHANGED, () => {
       void loadOrder()
+    }),
+    await listen(APP_LANGUAGE_CHANGED, () => {
+      void refreshHotkey()
     }),
   )
 
@@ -772,13 +819,13 @@ function onKeydown(event: KeyboardEvent) {
 <template>
   <div class="panel">
     <header class="title" @pointerdown="dragPanel">
-      <span class="brand">彩虹柱</span>
+      <span class="brand">{{ t('app.title') }}</span>
       <!-- 按下时不冒泡到 header：否则 startDragging 会吃掉这次点击（见 dragPanel 注释） -->
       <button
         class="close"
         type="button"
-        title="收起面板（Esc）"
-        aria-label="收起面板"
+        :title="t('panel.close')"
+        :aria-label="t('panel.closeAria')"
         @pointerdown.stop
         @click="close"
       >
@@ -795,7 +842,7 @@ function onKeydown(event: KeyboardEvent) {
         :class="{ 'is-active': page.kind !== 'mine' && page.moduleId === module.id }"
         @click="openRun(module.id)"
       >
-        {{ module.name }}
+        {{ t(module.nameKey) }}
       </button>
       <button
         class="tab is-mine"
@@ -803,14 +850,14 @@ function onKeydown(event: KeyboardEvent) {
         :class="{ 'is-active': isMine }"
         @click="openMine"
       >
-        我的
+        {{ t('panel.tab.mine') }}
       </button>
     </nav>
 
     <section class="body">
       <!-- 我的：模块管理 + 退出。管理动作只在这里，任何设置页里都没有 -->
       <template v-if="isMine">
-        <h2 class="h2">模块</h2>
+        <h2 class="h2">{{ t('panel.mine.heading') }}</h2>
         <ul ref="listEl" class="list">
           <li
             v-for="(module, index) in orderedModules"
@@ -828,8 +875,8 @@ function onKeydown(event: KeyboardEvent) {
                 class="grip"
                 type="button"
                 :disabled="isPinned(module)"
-                :aria-label="`拖动调整「${module.name}」的顺序`"
-                :title="isPinned(module) ? '它那条柱钉在最外侧，所以不参与调序' : '拖动调整顺序'"
+                :aria-label="t('panel.mine.gripAria', { name: t(module.nameKey) })"
+                :title="isPinned(module) ? t('panel.mine.gripPinned') : t('panel.mine.grip')"
                 @pointerdown="startDrag($event, index)"
                 @pointermove="moveDrag"
                 @pointerup="endDrag"
@@ -845,8 +892,8 @@ function onKeydown(event: KeyboardEvent) {
                 :disabled="module.settingsPage === null"
                 @click="openSettings(module.id)"
               >
-                <span class="row-name">{{ module.name }}</span>
-                <span class="row-meta">内置</span>
+                <span class="row-name">{{ t(module.nameKey) }}</span>
+                <span class="row-meta">{{ t('panel.mine.builtin') }}</span>
                 <!-- 有设置页才有 ›：它表示这一行能进去，不是"这是个设置" -->
                 <span v-if="module.settingsPage" class="chev" aria-hidden="true">›</span>
               </button>
@@ -854,21 +901,19 @@ function onKeydown(event: KeyboardEvent) {
           </li>
         </ul>
         <p v-if="orderError !== null" class="note is-warn">{{ orderError }}</p>
-        <p class="note">
-          拖左边的把手调整顺序。它只影响这里与切换条，不动柱体；最外侧那条柱固定末位。
-        </p>
-        <p class="note">「›」表示这一行能进它的设置页；运行页在切换条上。</p>
+        <p class="note">{{ t('panel.mine.reorderNote') }}</p>
+        <p class="note">{{ t('panel.mine.chevNote') }}</p>
 
-        <button class="quit" type="button" @click="quit">退出彩虹柱</button>
+        <button class="quit" type="button" @click="quit">{{ t('panel.mine.quit') }}</button>
       </template>
 
       <!-- 模块不存在（刚被删掉、或柱上报了旧 id）：照样给一句，不留空面板 -->
-      <p v-else-if="currentModule === null" class="empty">暂无该页面</p>
+      <p v-else-if="currentModule === null" class="empty">{{ t('panel.empty') }}</p>
 
       <!-- 设置页：该模块自己的配置 -->
       <template v-else-if="page.kind === 'settings'">
-        <button class="back" type="button" @click="openMine">← 我的</button>
-        <h2 class="h2">{{ currentModule.name }}</h2>
+        <button class="back" type="button" @click="openMine">{{ t('panel.back') }}</button>
+        <h2 class="h2">{{ t(currentModule.nameKey) }}</h2>
 
         <template v-if="currentModule.settingsPage">
           <div v-for="row in rows" :key="row.label" class="setting">
@@ -895,35 +940,39 @@ function onKeydown(event: KeyboardEvent) {
                 :disabled="busy || !autostart.available"
                 @click="toggleAutostart"
               >
-                {{ autostart.enabled ? '已开启' : '已关闭' }}
+                {{ autostart.enabled ? t('common.switch.on') : t('common.switch.off') }}
               </button>
               <span class="setting-note">
-                {{ autostart.available ? row.note : `${row.note}（当前是开发构建，开关不可用）` }}
+                {{ autostart.available ? row.note : `${row.note}${t('panel.autostart.devOnly')}` }}
               </span>
             </template>
 
             <!-- 截屏快捷键：点「更改」后下一个按键就是新组合；「不使用」是明确取消 -->
             <template v-else-if="row.kind === 'shot-hotkey'">
-              <span v-if="capturingHotkey" class="setting-value">按下新的组合键…（Esc 取消）</span>
+              <span v-if="capturingHotkey" class="setting-value">{{ t('panel.hotkey.capturing') }}</span>
               <span v-else class="setting-value">
-                {{ shotHotkey?.label ?? '未设置' }}
+                {{ shotHotkey?.label ?? t('panel.hotkey.unset') }}
               </span>
               <span v-if="capturingHotkey" class="segment">
-                <button type="button" :disabled="busy" @click="cancelHotkeyCapture">算了</button>
+                <button type="button" :disabled="busy" @click="cancelHotkeyCapture">
+                  {{ t('panel.hotkey.cancel') }}
+                </button>
               </span>
               <span v-else class="segment">
-                <button type="button" :disabled="busy" @click="startHotkeyCapture">更改</button>
+                <button type="button" :disabled="busy" @click="startHotkeyCapture">
+                  {{ t('panel.hotkey.change') }}
+                </button>
                 <button
                   type="button"
                   :disabled="busy || shotHotkey?.label === null"
                   @click="commitHotkey(null)"
                 >
-                  不使用
+                  {{ t('panel.hotkey.disable') }}
                 </button>
               </span>
               <span v-if="hotkeyHint" class="setting-note is-warn">{{ hotkeyHint }}</span>
               <span v-else-if="hotkeyOccupied" class="setting-note is-warn">
-                这个组合被别的程序占着，现在按不响；换一个，或先把占它的程序让开。
+                {{ t('panel.hotkey.occupied') }}
               </span>
               <span class="setting-note">{{ row.note }}</span>
             </template>
@@ -949,12 +998,12 @@ function onKeydown(event: KeyboardEvent) {
               </span>
               <div class="ruler">
                 <span class="ruler-block" aria-hidden="true" />
-                <span class="ruler-text">10 vpx ≈ {{ tenVpxPhysical }} 物理像素</span>
+                <span class="ruler-text">{{ t('panel.scale.ruler', { px: tenVpxPhysical }) }}</span>
                 <span class="ruler-bar" aria-hidden="true" />
               </div>
               <span class="setting-note">{{ row.note }}</span>
               <span v-if="tooThin" class="setting-note is-warn">
-                缩放低于 0.8 时柱体会细到接近 1 物理像素，可能看不清。
+                {{ t('panel.scale.tooThin') }}
               </span>
             </template>
 
@@ -967,7 +1016,7 @@ function onKeydown(event: KeyboardEvent) {
                   :disabled="busy"
                   @click="chooseArea('monitor')"
                 >
-                  整块屏幕
+                  {{ t('panel.area.monitor') }}
                 </button>
                 <button
                   type="button"
@@ -975,7 +1024,24 @@ function onKeydown(event: KeyboardEvent) {
                   :disabled="busy"
                   @click="chooseArea('work')"
                 >
-                  工作区
+                  {{ t('panel.area.work') }}
+                </button>
+              </span>
+              <span class="setting-note">{{ row.note }}</span>
+            </template>
+
+            <!-- 界面语言：两个具名选项，名字各写各的语言，不翻译 -->
+            <template v-else-if="row.kind === 'lang'">
+              <span class="segment">
+                <button
+                  v-for="option in LANGS"
+                  :key="option"
+                  type="button"
+                  :class="{ 'is-on': locale === option }"
+                  :disabled="busy"
+                  @click="chooseLanguage(option)"
+                >
+                  {{ LANG_NAMES[option] }}
                 </button>
               </span>
               <span class="setting-note">{{ row.note }}</span>
@@ -992,7 +1058,7 @@ function onKeydown(event: KeyboardEvent) {
                   :disabled="busy || configValues === null"
                   @change="commitField(row, row.key ?? '', $event)"
                 />
-                <span class="field-unit">分钟</span>
+                <span class="field-unit">{{ t('common.minute') }}</span>
               </span>
               <span v-if="row.note" class="setting-note">{{ row.note }}</span>
             </template>
@@ -1007,7 +1073,7 @@ function onKeydown(event: KeyboardEvent) {
                   :disabled="busy || configValues === null"
                   @change="commitField(row, row.key ?? '', $event)"
                 />
-                <span class="field-unit">个</span>
+                <span class="field-unit">{{ t('common.count') }}</span>
               </span>
               <span v-if="row.note" class="setting-note">{{ row.note }}</span>
             </template>
@@ -1023,7 +1089,7 @@ function onKeydown(event: KeyboardEvent) {
                   :disabled="busy || configValues === null"
                   @change="commitField(row, row.key ?? '', $event)"
                 />
-                <span class="field-unit">秒</span>
+                <span class="field-unit">{{ t('common.second') }}</span>
               </span>
               <span v-if="row.note" class="setting-note">{{ row.note }}</span>
             </template>
@@ -1037,7 +1103,7 @@ function onKeydown(event: KeyboardEvent) {
                 :disabled="busy || configValues === null"
                 @click="toggleFlag(row)"
               >
-                {{ flagValue(row) ? '已开启' : '已关闭' }}
+                {{ flagValue(row) ? t('common.switch.on') : t('common.switch.off') }}
               </button>
               <span v-if="row.note" class="setting-note">{{ row.note }}</span>
             </template>
@@ -1082,38 +1148,38 @@ function onKeydown(event: KeyboardEvent) {
                 </button>
               </span>
               <span v-if="row.widthKind === 'guard' && !metrics.guardWidthSet" class="setting-value">
-                默认
+                {{ t('panel.width.default') }}
               </span>
               <span class="setting-note">{{ row.note }}</span>
             </template>
           </div>
-          <p v-if="currentModule.settingsPage.note" class="note">
-            {{ currentModule.settingsPage.note }}
+          <p v-if="currentModule.settingsPage.noteKey" class="note">
+            {{ t(currentModule.settingsPage.noteKey) }}
           </p>
         </template>
-        <p v-else class="empty">暂无该页面</p>
+        <p v-else class="empty">{{ t('panel.empty') }}</p>
       </template>
 
       <!-- 运行页：点柱体或切换条进来的那一页 -->
       <template v-else>
-        <h2 class="h2">{{ currentModule.name }}</h2>
-        <p class="hint">{{ currentModule.summary }}</p>
+        <h2 class="h2">{{ t(currentModule.nameKey) }}</h2>
+        <p class="hint">{{ t(currentModule.summaryKey) }}</p>
 
         <template v-if="currentModule.runPage">
           <!-- 番茄钟：宿主内渲染（`runPage.kind: 'timer'`），数据全部来自 Rust -->
           <template v-if="currentModule.runPage.kind === 'timer'">
             <dl class="facts">
               <div class="fact">
-                <dt>阶段</dt>
+                <dt>{{ t('panel.facts.phase') }}</dt>
                 <dd>{{ phaseText }}</dd>
               </div>
               <div class="fact">
-                <dt>已过</dt>
+                <dt>{{ t('panel.facts.elapsed') }}</dt>
                 <dd>{{ elapsedText }}（{{ fillPercentText }}）</dd>
               </div>
               <div class="fact">
-                <dt>今日</dt>
-                <dd>{{ todayText }}番茄钟</dd>
+                <dt>{{ t('panel.facts.today') }}</dt>
+                <dd>{{ todayText }}</dd>
               </div>
             </dl>
 
@@ -1126,14 +1192,14 @@ function onKeydown(event: KeyboardEvent) {
                 :disabled="busy || timer === null"
                 @click="timerAction(timer?.status === 'paused' ? 'resume' : 'start')"
               >
-                开始
+                {{ t('panel.timer.start') }}
               </button>
               <template v-else>
                 <button type="button" :disabled="busy" @click="timerAction('pause')">
-                  暂停
+                  {{ t('panel.timer.pause') }}
                 </button>
                 <button class="ghost" type="button" :disabled="busy" @click="timerAction('stop')">
-                  结束
+                  {{ t('panel.timer.stop') }}
                 </button>
               </template>
             </div>
@@ -1145,7 +1211,7 @@ function onKeydown(event: KeyboardEvent) {
           <CalcPage v-else-if="currentModule.runPage.kind === 'calc'" />
           <ToolsPage v-else-if="currentModule.runPage.kind === 'tools'" />
         </template>
-        <p v-else class="empty">暂无该页面</p>
+        <p v-else class="empty">{{ t('panel.empty') }}</p>
       </template>
     </section>
   </div>

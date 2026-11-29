@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   CLOCK_PERIOD_MAX,
   CLOCK_PERIOD_MIN,
-  CLOCK_UNITS,
+  clockUnits,
   getClockBoard,
   readClock,
   saveClockBoard,
@@ -14,6 +14,7 @@ import {
 import type { ClockBoard, ClockItem, ClockUnit } from '../../services/clockService'
 import { newId } from '../../services/id'
 import { formatMomentShort, formatSpan } from '../../services/format'
+import { t } from '../../i18n'
 import '../../styles/panel-page.css'
 
 /**
@@ -78,9 +79,9 @@ function parseCount(raw: string): number | null {
 /** 折算出来的秒数是否落在 1 秒…十年 之内；`null` 表示周期空着（合法）。 */
 function periodProblem(seconds: number | null): string | null {
   if (seconds === null) return null
-  if (!Number.isFinite(seconds) || seconds > CLOCK_PERIOD_MAX) return '周期最长十年'
+  if (!Number.isFinite(seconds) || seconds > CLOCK_PERIOD_MAX) return t('clock.periodMax')
   // 0.4 秒四舍五入成 0 秒：这不是"很短的一轮"，是没有周期
-  if (seconds < CLOCK_PERIOD_MIN) return '周期至少 1 秒'
+  if (seconds < CLOCK_PERIOD_MIN) return t('clock.periodMin')
   return null
 }
 
@@ -107,7 +108,7 @@ async function commit(next: ClockBoard) {
     board.value = await saveClockBoard(next)
   } catch (error) {
     console.error('[prismbar] 保存计时失败', error)
-    failed.value = typeof error === 'string' ? error : '保存计时失败'
+    failed.value = typeof error === 'string' ? error : t('clock.saveFailed')
   } finally {
     busy.value = false
   }
@@ -144,7 +145,7 @@ async function addItem() {
 
   // 留空是合法的"没有终点"；填了却读不懂才是错误
   if (!draftBlank.value && draftPeriod.value === null) {
-    failed.value = '周期要填一个正数（可带小数，如 1.5），或留空表示没有终点'
+    failed.value = t('clock.periodBad')
     return
   }
 
@@ -197,14 +198,14 @@ function startEdit(item: ClockItem) {
 async function commitEdit(item: ClockItem) {
   const title = editTitle.value.trim()
   if (title === '') {
-    failed.value = '内容不能为空'
+    failed.value = t('clock.titleRequired')
     return
   }
 
   const blank = editCount.value.trim() === ''
   const count = parseCount(editCount.value)
   if (!blank && count === null) {
-    failed.value = '周期要填一个正数（可带小数，如 1.5），或留空表示没有终点'
+    failed.value = t('clock.periodBad')
     return
   }
 
@@ -242,7 +243,7 @@ onMounted(async () => {
     board.value = await getClockBoard()
   } catch (error) {
     console.error('[prismbar] 读取计时失败', error)
-    failed.value = '读取计时失败'
+    failed.value = t('clock.loadFailed')
   }
 
   // 读数最小刻度是分，但"还有 1 分"要能自己变成"已过 1 分"，所以按秒刷新
@@ -261,7 +262,7 @@ onUnmounted(() => {
         v-model="draftTitle"
         class="pg-field"
         type="text"
-        placeholder="要计时的事"
+        :placeholder="t('clock.titlePlaceholder')"
         :disabled="busy"
         @keydown.enter.prevent="addItem"
       />
@@ -273,12 +274,12 @@ onUnmounted(() => {
         class="pg-field is-count"
         type="text"
         inputmode="decimal"
-        placeholder="留空"
+        :placeholder="t('clock.countPlaceholder')"
         :disabled="busy"
         @keydown.enter.prevent="addItem"
       />
       <select v-model="draftUnit" class="pg-field is-unit" :disabled="busy">
-        <option v-for="unit in CLOCK_UNITS" :key="unit.key" :value="unit.key">
+        <option v-for="unit in clockUnits()" :key="unit.key" :value="unit.key">
           {{ unit.label }}
         </option>
       </select>
@@ -288,17 +289,17 @@ onUnmounted(() => {
         :disabled="busy || draftTitle.trim() === ''"
         @click="addItem"
       >
-        添加
+        {{ t('clock.add') }}
       </button>
     </div>
 
     <p class="pg-note">
       <template v-if="draftProblem !== null">{{ draftProblem }}</template>
       <template v-else-if="draftTargetMs !== null">
-        目标 · {{ formatMomentShort(draftTargetMs / 1000) }}（从现在算起）
+        {{ t('clock.target', { time: formatMomentShort(draftTargetMs / 1000) }) }}
       </template>
-      <template v-else-if="draftBlank">没有周期：只读已过多久，不能上柱</template>
-      <template v-else>周期要填一个正数，可以带小数（如 1.5）</template>
+      <template v-else-if="draftBlank">{{ t('clock.noPeriod') }}</template>
+      <template v-else>{{ t('clock.periodHint') }}</template>
     </p>
 
     <p v-if="failed !== null" class="pg-note is-error">{{ failed }}</p>
@@ -319,10 +320,15 @@ onUnmounted(() => {
 
         <p class="meta">
           <template v-if="item.durationSeconds !== null">
-            目标 {{ targetLabel(item) }} · 周期 {{ formatSpan(item.durationSeconds * 1000) }}
+            {{
+              t('clock.cardWithPeriod', {
+                target: targetLabel(item),
+                period: formatSpan(item.durationSeconds * 1000),
+              })
+            }}
           </template>
           <template v-else>
-            起点 {{ formatMomentShort(item.startedAt) }} · 没有终点
+            {{ t('clock.cardNoEnd', { start: formatMomentShort(item.startedAt) }) }}
           </template>
         </p>
 
@@ -330,12 +336,12 @@ onUnmounted(() => {
           <button
             class="pg-icon"
             type="button"
-            title="重开一轮：目标挪到「现在 + 周期」"
+            :title="t('clock.restart')"
             @click="restart(item)"
           >
             ⟲
           </button>
-          <button class="pg-icon" type="button" title="改内容与周期" @click="startEdit(item)">
+          <button class="pg-icon" type="button" :title="t('clock.edit')" @click="startEdit(item)">
             ✎
           </button>
           <span class="grow" />
@@ -345,15 +351,13 @@ onUnmounted(() => {
             :class="{ 'is-on': board.barId === item.id }"
             :disabled="busy || item.durationSeconds === null"
             :title="
-              item.durationSeconds === null
-                ? '没有周期就没有终点，柱体画不出比例'
-                : '把这条的进度放到柱体上'
+              item.durationSeconds === null ? t('clock.toBarDisabled') : t('clock.toBarTitle')
             "
             @click="toggleBar(item)"
           >
-            上柱
+            {{ t('clock.toBar') }}
           </button>
-          <button class="pg-icon is-danger" type="button" title="删除" @click="remove(item)">
+          <button class="pg-icon is-danger" type="button" :title="t('clock.remove')" @click="remove(item)">
             ✕
           </button>
         </div>
@@ -378,25 +382,23 @@ onUnmounted(() => {
               @keydown.enter.prevent="commitEdit(item)"
             />
             <select v-model="editUnit" class="pg-field is-unit" :disabled="busy">
-              <option v-for="unit in CLOCK_UNITS" :key="unit.key" :value="unit.key">
+              <option v-for="unit in clockUnits()" :key="unit.key" :value="unit.key">
                 {{ unit.label }}
               </option>
             </select>
           </div>
           <div class="add">
-            <span class="hint">改周期会从现在重开一轮；周期留空就是没有终点。</span>
+            <span class="hint">{{ t('clock.editHint') }}</span>
             <button class="pg-btn" type="button" :disabled="busy" @click="commitEdit(item)">
-              保存
+              {{ t('clock.save') }}
             </button>
           </div>
         </div>
       </li>
     </ul>
-    <p v-if="board.items.length === 0" class="pg-empty">还没有计时条目，在上面加一条。</p>
+    <p v-if="board.items.length === 0" class="pg-empty">{{ t('clock.empty') }}</p>
 
-    <p v-if="board.items.length > 0" class="pg-note">
-      柱体画「已过 ÷ 周期」；过了目标时刻满格转红，柱体上同时只有一条。周期留空的那条没有终点，不能上柱。
-    </p>
+    <p v-if="board.items.length > 0" class="pg-note">{{ t('clock.footer') }}</p>
   </div>
 </template>
 

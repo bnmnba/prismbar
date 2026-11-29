@@ -10,6 +10,7 @@ import {
   pinSave,
 } from '../services/pinService'
 import type { PinSide } from '../services/pinService'
+import { t } from '../i18n'
 
 /**
  * 一张贴图（ADR-015 §4.1）。
@@ -51,7 +52,7 @@ onMounted(async () => {
     src.value = URL.createObjectURL(new Blob([bytes], { type: 'image/bmp' }))
   } catch (error) {
     console.error('[prismbar] 贴图读不出来', error)
-    say('这张图读不出来')
+    say(t('pin.readFailed'))
   }
 
   // 先拿方向、再报 ready：窗口显示时页面已经按正确的一侧排好，
@@ -100,10 +101,10 @@ async function copy() {
   busy.value = true
   try {
     await pinCopy(label)
-    say('已复制')
+    say(t('pin.copied'))
   } catch (error) {
     console.error('[prismbar] 复制贴图失败', error)
-    say(`复制失败：${String(error)}`)
+    say(t('pin.copyFailed', { reason: String(error) }))
   } finally {
     busy.value = false
   }
@@ -114,10 +115,10 @@ async function save() {
   busy.value = true
   try {
     await pinSave(label)
-    say('已保存')
+    say(t('pin.saved'))
   } catch (error) {
     console.error('[prismbar] 保存贴图失败', error)
-    say(`保存失败：${String(error)}`)
+    say(t('pin.saveFailed', { reason: String(error) }))
   } finally {
     busy.value = false
   }
@@ -138,20 +139,20 @@ async function close() {
     <div class="bar" @pointerdown="startDrag">
       <p v-if="hint !== null" class="hint">{{ hint }}</p>
       <div class="tools" @pointerdown.stop>
-        <button class="tool" type="button" title="复制到剪贴板" @click="copy">
+        <button class="tool" type="button" :title="t('pin.copy')" @click="copy">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <rect x="5.5" y="5.5" width="8" height="8" rx="1" />
             <path d="M10.5 5.5V3.6a1 1 0 0 0-1-1H3.6a1 1 0 0 0-1 1v5.9a1 1 0 0 0 1 1h1.9" />
           </svg>
         </button>
-        <button class="tool" type="button" title="保存为 PNG" @click="save">
+        <button class="tool" type="button" :title="t('pin.save')" @click="save">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M3 3h7.2L13 5.8V13H3z" />
             <path d="M5.6 3v3.4h4.4V3" />
             <path d="M5.6 13V9.4h4.8V13" />
           </svg>
         </button>
-        <button class="tool" type="button" title="关闭" @click="close">
+        <button class="tool" type="button" :title="t('pin.close')" @click="close">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" />
           </svg>

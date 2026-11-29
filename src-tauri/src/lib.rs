@@ -63,10 +63,20 @@ pub fn run() {
     // 会闪一下再退出；也避免两份进程都去 `RegisterHotKey`（第二份静默失败，表现为快捷键偶尔失灵）。
     let context = tauri::generate_context!();
     let dir = startup_dir(context.config().identifier.as_str());
+
+    // 界面语言在**建任何窗口之前**定下来（ADR-020 §2）：柱体、遮屏、贴图的标题与提示
+    // 都是建窗那一刻取的文案，晚一步就会有一扇窗户说另一种语言。
+    // 存档里没有 `app.lang` 就跟随系统，探测结果不写回。
+    let language = dir
+        .as_deref()
+        .and_then(services::settings_service::read_language)
+        .unwrap_or_else(services::i18n::system);
+    services::i18n::set(language);
+
     let _instance = match dir.as_deref().map(services::single_instance::acquire) {
         Some(Ok(Some(lock))) => Some(lock),
         Some(Ok(None)) => {
-            services::single_instance::warn_already_running();
+            services::single_instance::warn_already_running(language);
             return;
         }
         Some(Err(error)) => {
@@ -113,6 +123,10 @@ pub fn run() {
                 return Err("读不到配置目录，无法启动".into());
             };
             let store = SettingsStore::load(&dir);
+            // 语言以存档为准（`run()` 里为了单实例提示已经用只读的 `read_language` 读过同一份）。
+            // 这里再定一次，是为了让"存档是唯一真相"在建任何窗口之前成立：
+            // 读文件的那条路不经过 `SettingsStore`，也不做迁移。
+            services::i18n::set(store.language().unwrap_or_else(services::i18n::system));
             // 运行态从磁盘恢复：进程被杀、机器重启之后仍能接上（ADR-004 §9）。
             // 时钟先建：旧结构存档的换算要用同一个锚点算"现在"，不能各读一次系统时钟。
             let clock = Clock::new();
@@ -162,6 +176,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::system::app_ping,
             commands::system::app_exit,
+            commands::system::app_get_language,
+            commands::system::app_set_language,
             commands::system::app_get_autostart,
             commands::system::app_set_autostart,
             commands::timer::timer_get_config,

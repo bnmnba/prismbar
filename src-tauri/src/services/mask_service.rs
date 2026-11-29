@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::models::timer::TimerConfig;
 use crate::services::{
     clock_service::Clock,
+    i18n,
     overlay_service::{self, CloseReason, Mode},
 };
 
@@ -98,12 +99,21 @@ impl MaskService {
             return Ok(());
         };
         if !run.unlockable {
-            return Err("这次遮屏不能提前结束".to_string());
+            return Err(i18n::text(
+                "这次遮屏不能提前结束",
+                "This break screen can't be ended early",
+            )
+            .to_string());
         }
         let now = Instant::now();
         if now < run.unlock_at {
             let wait = run.unlock_at.duration_since(now).as_secs() + 1;
-            return Err(format!("还要 {wait} 秒才能提前结束"));
+            // 两种语言的语序不同，各写一条，不套同一个模板（ADR-020 §3.2）
+            return Err(if i18n::current().is_en() {
+                format!("{wait}s left before this can be ended early")
+            } else {
+                format!("还要 {wait} 秒才能提前结束")
+            });
         }
         self.run = None;
         Ok(())

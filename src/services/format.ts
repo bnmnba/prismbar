@@ -3,7 +3,20 @@
  *
  * 这里的函数**只做格式化**，不参与任何状态判定——阶段、剩余、比例都由 Rust 或
  * 派生量那层算好（ADR-004 §7）。
+ *
+ * 日期与时长都**跟界面语言**，不跟系统区域设置拉（ADR-020 §5）：一个把界面切成英文
+ * 的人，不该还看到"11月24日"。
  */
+
+import { t } from '../i18n'
+
+const pad = (value: number) => String(value).padStart(2, '0')
+
+/** 月份缩写在词典里，不在代码里——它也是要翻译的东西（`Jan` / `1月`）。 */
+function monthName(month: number): string {
+  const names = t('format.months.short').split(',')
+  return names[month - 1] ?? String(month)
+}
 
 /**
  * 秒 → `12 分 30 秒` / `1 时 05 分 03 秒`。
@@ -17,38 +30,43 @@ export function formatDuration(totalSeconds: number): string {
   const seconds = safe % 60
 
   if (hours > 0) {
-    return `${hours} 时 ${String(minutes).padStart(2, '0')} 分 ${String(seconds).padStart(2, '0')} 秒`
+    return t('format.duration.hms', { h: hours, m: pad(minutes), s: pad(seconds) })
   }
-  return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
+  return t('format.duration.ms', { m: minutes, s: pad(seconds) })
 }
 
-/** UTC 秒 → `2026年11月22日 19:40:12`（本地时区）。 */
+/** UTC 秒 → `2026年11月22日 19:40:12` / `Nov 22, 2026 19:40:12`（本地时区）。 */
 export function formatMoment(unixSeconds: number | null): string {
   if (unixSeconds === null) return '—'
   const at = new Date(unixSeconds * 1000)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return (
-    `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日 ` +
-    `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
-  )
+  return t('format.moment.full', {
+    y: at.getFullYear(),
+    m: at.getMonth() + 1,
+    d: at.getDate(),
+    mon: monthName(at.getMonth() + 1),
+    time: `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`,
+  })
 }
 
 /**
- * UTC 秒 → `11月24日 08:41`（本地时区）。行下的注解用这一版。
+ * UTC 秒 → `11月24日 08:41` / `Nov 24, 08:41`（本地时区）。行下的注解用这一版。
  *
  * 当年不写年份：注解只回答"哪天的几点"，年份是噪音；跨年才带年，否则"明年 3 月"
  * 会看起来像今年。秒只在目标不在整分上时补出来（周期单位是「秒」的时候会这样）。
  */
 export function formatMomentShort(unixSeconds: number): string {
   const at = new Date(unixSeconds * 1000)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  const day = `${at.getMonth() + 1}月${at.getDate()}日`
   const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`
   const seconds = at.getSeconds() === 0 ? '' : `:${pad(at.getSeconds())}`
+  const sameYear = at.getFullYear() === new Date().getFullYear()
 
-  return at.getFullYear() === new Date().getFullYear()
-    ? `${day} ${time}${seconds}`
-    : `${at.getFullYear()}年${day} ${time}${seconds}`
+  return t(sameYear ? 'format.moment.short' : 'format.moment.shortYear', {
+    y: at.getFullYear(),
+    m: at.getMonth() + 1,
+    d: at.getDate(),
+    mon: monthName(at.getMonth() + 1),
+    time: `${time}${seconds}`,
+  })
 }
 
 /**
@@ -60,13 +78,13 @@ export function formatMomentShort(unixSeconds: number): string {
  */
 export function formatSpan(ms: number): string {
   const total = Math.round(Math.abs(ms) / 60_000)
-  if (total < 1) return '不到 1 分'
+  if (total < 1) return t('format.span.underMinute')
 
   const days = Math.floor(total / 1440)
   const hours = Math.floor((total % 1440) / 60)
   const minutes = total % 60
 
-  if (days > 0) return `${days} 天 ${hours} 时`
-  if (hours > 0) return `${hours} 时 ${minutes} 分`
-  return `${minutes} 分`
+  if (days > 0) return t('format.span.days', { d: days, h: hours })
+  if (hours > 0) return t('format.span.hours', { h: hours, m: minutes })
+  return t('format.span.minutes', { m: minutes })
 }

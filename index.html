@@ -1,4 +1,8 @@
 <!doctype html>
+<!--
+  `lang` 与 `<title>` 只是**引导前**的默认值：`main.ts` 在挂载之前按存档/系统语言
+  调 `setLocale()`，两处都会被改写（ADR-020 §4）。写中文是因为它是最可能的取值。
+-->
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />

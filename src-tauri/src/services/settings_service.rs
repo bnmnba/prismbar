@@ -3,6 +3,7 @@ use crate::models::clock::ClockBoard;
 use crate::models::hotkey::HotkeyCombo;
 use crate::models::timer::{TimerConfig, TimerState, TodayRounds};
 use crate::models::todo::TodoBoard;
+use crate::services::i18n::Lang;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,6 +34,9 @@ const BAR_AREA_KEY: &str = "bar.area";
 /// 截屏快捷键的组合（`HotkeyCombo`）。**键缺失 = 默认 `Ctrl+Alt+S`**（老存档升级后行为不变）；
 /// 键存在且为 `null` = 用户明确取消，不注册。ADR-015 §4、ADR-007 §2。
 const SHOT_HOTKEY_KEY: &str = "hotkey.shot";
+/// 界面语言（`"zh"` / `"en"`，ADR-020 §2）。**键缺失 = 跟随系统界面语言**，探测结果不写回；
+/// 写下来 = 用户选过，之后改系统语言不再影响本应用。
+const LANGUAGE_KEY: &str = "app.lang";
 
 /// 虚拟像素的全局缩放（ADR-011 §2.2）。
 pub const UI_SCALE_DEFAULT: f64 = 1.0;
@@ -148,6 +152,17 @@ fn read_or_adopt(dir: &Path, path: &Path) -> Result<String, std::io::Error> {
         dir.display()
     );
     Ok(text)
+}
+
+/// 只读一次存档里的语言，**不迁移、不写盘**（ADR-020 §2）。
+///
+/// 单实例提示要用它：那条提示在 `run()` 里、`SettingsStore` 还没建起来，而它得按
+/// 用户选过的语言说。读不到（没存档、不是 JSON、没这个键、值不认识）都回 `None`，
+/// 由调用方退回系统探测——这里不是"读配置"的正常路径，出问题不该报错刷屏。
+pub fn read_language(dir: &Path) -> Option<Lang> {
+    let text = fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?;
+    let values = serde_json::from_str::<BTreeMap<String, Value>>(&text).ok()?;
+    values.get(LANGUAGE_KEY).and_then(Value::as_str).and_then(Lang::parse)
 }
 
 /// 最小的键值配置存储。
@@ -389,6 +404,21 @@ impl SettingsStore {
             serde_json::to_value(combo).map_err(|e| format!("快捷键组合序列化失败：{e}"))?;
         self.values.insert(SHOT_HOTKEY_KEY.to_string(), value);
         self.flush()
+    }
+
+    /// 界面语言（`app.lang`）。`None` = 用户没选过，调用方退回系统探测（ADR-020 §2）。
+    ///
+    /// 值不认识（手改过配置）也回 `None`：那时"跟随系统"比"报错起不来"更接近用户本意。
+    pub fn language(&self) -> Option<Lang> {
+        self.values.get(LANGUAGE_KEY).and_then(Value::as_str).and_then(Lang::parse)
+    }
+
+    /// 写回语言，返回最终生效的那个。
+    pub fn set_language(&mut self, lang: Lang) -> Result<Lang, String> {
+        self.values
+            .insert(LANGUAGE_KEY.to_string(), serde_json::json!(lang.tag()));
+        self.flush()?;
+        Ok(lang)
     }
 
     /// 计时配置（`timer.config`）。没写过就是默认值；解析失败打日志并整份回默认——
@@ -660,9 +690,30 @@ mod tests {
         assert_eq!(store.guard_width(None, Edge::Left), (GUARD_WIDTH_DEFAULT, false));
     }
 
+    /// 语言：没写过是"跟随系统"（`None`），写过就落盘，坏值退回跟随系统。
     #[test]
-    fn tick_width_does_not_touch_guard_width() {
-        let mut store = store("independent");
+    fn language_is_unset_until_you_pick_one() {
+        let mut store = store("lang");
+
+        // 没写过 ≠ 用户选了中文：前者跟随系统，后者是明确选择（ADR-020 §2）
+        assert_eq!(store.language(), None);
+
+        store.set_language(Lang::En).unwrap();
+        let dir = store.path.parent().expect("测试目录必有父级");
+        assert_eq!(SettingsStore::load(dir).language(), Some(Lang::En));
+        // 启动前那条只读路径读的是同一份
+        assert_eq!(read_language(dir), Some(Lang::En));
+
+        // 手改坏值：回"跟随系统"，不让应用起不来
+        let mut broken = SettingsStore::load(dir);
+        broken
+            .values
+            .insert(LANGUAGE_KEY.to_string(), serde_json::json!("klingon"));
+        assert_eq!(broken.language(), None);
+    }
+
+    #[test]
+    fn tick_width_does_not_touch_guard_width() {        let mut store = store("independent");
 
         store.set_tick_width(6.0).unwrap();
         assert_eq!(store.tick_width(), 6.0);

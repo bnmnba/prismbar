@@ -1,6 +1,9 @@
 use crate::services::autostart_service;
+use crate::services::i18n::{self, Lang};
+use crate::services::settings_service::SettingsStore;
 use serde::Serialize;
-use tauri::AppHandle;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager};
 
 /// M0 冒烟命令：只用来验证前端 → Rust 的通路是通的。
 #[tauri::command]
@@ -41,4 +44,34 @@ pub fn app_set_autostart(enabled: bool) -> Result<AutostartState, String> {
         enabled: autostart_service::set_enabled(enabled)?,
         available: autostart_service::available(),
     })
+}
+
+/// 当前界面语言（ADR-020 §4）。返回的是**生效值**：用户选过就是存档里那个，
+/// 没选过就是启动时按系统探测出来的那个。
+#[tauri::command]
+pub fn app_get_language() -> String {
+    i18n::current().tag().to_string()
+}
+
+/// 换界面语言：写盘 → 换进程内语言 → 广播给所有窗口。
+///
+/// 认不出的取值直接报错，不回默认也不猜：前端只会传 `zh` / `en`，别的值是 bug，
+/// 静默纠正会把 bug 藏起来。
+///
+/// 不重开任何窗口：已挂载的页面收到 `app:language-changed` 后原地换字（ADR-020 §4）。
+#[tauri::command]
+pub fn app_set_language(lang: String, app: AppHandle) -> Result<String, String> {
+    let next = Lang::parse(&lang).ok_or_else(|| format!("不认识的语言：{lang}"))?;
+
+    {
+        let state = app.state::<Mutex<SettingsStore>>();
+        let mut store = state.lock().map_err(|_| "配置状态已损坏".to_string())?;
+        store.set_language(next)?;
+    }
+
+    i18n::set(next);
+    app.emit(i18n::LANGUAGE_CHANGED, next.tag())
+        .map_err(|e| format!("广播语言变更失败：{e}"))?;
+
+    Ok(next.tag().to_string())
 }

@@ -15,6 +15,9 @@ import type { ConfigValues } from '../../services/timerService'
  *
  * 它没有运行页、不在切换条上，那条柱恒沉底并承担**兜底**职责——
  * 吃掉屏幕边缘画不出来的几个像素（ADR-003 §2.4.2）。
+ *
+ * 这一张表里**没有一个句子，只有键**（ADR-020 §3.1）：表在模块加载时求值一次，
+ * 存句子的话切语言不会跟着变。渲染方（`PanelView`）负责 `t()`。
  */
 export const PREFS_MODULE_ID = 'prefs'
 
@@ -23,30 +26,32 @@ export const PREFS_MODULE_ID = 'prefs'
  * 度量类走 `ui_*` 命令、启动项走 `app_*` 命令、模块配置走它自己声明的那对函数。
  */
 export type SettingItem =
-  | { kind: 'text'; label: string; value: string }
-  | { kind: 'readonly'; label: string; note: string }
-  | { kind: 'scale'; label: string; min: number; max: number; step: number; note: string }
-  | { kind: 'tick-width'; label: string; min: number; max: number; note: string }
-  | { kind: 'guard-width'; label: string; min: number; max: number; note: string }
+  | { kind: 'text'; labelKey: string; value: string }
+  | { kind: 'readonly'; labelKey: string; noteKey: string }
+  | { kind: 'scale'; labelKey: string; min: number; max: number; step: number; noteKey: string }
+  | { kind: 'tick-width'; labelKey: string; min: number; max: number; noteKey: string }
+  | { kind: 'guard-width'; labelKey: string; min: number; max: number; noteKey: string }
   /** 柱体贴整块屏还是工作区：两个具名选项，不是布尔开关（ADR-018 §11） */
-  | { kind: 'area'; label: string; note: string }
-  | { kind: 'autostart'; label: string; note: string }
-  | { kind: 'shot-hotkey'; label: string; note: string }
-  | { kind: 'version'; label: string }
+  | { kind: 'area'; labelKey: string; noteKey: string }
+  | { kind: 'autostart'; labelKey: string; noteKey: string }
+  | { kind: 'shot-hotkey'; labelKey: string; noteKey: string }
+  | { kind: 'version'; labelKey: string }
+  /** 界面语言：两个具名选项（中文 / English），值落在 `app.lang`（ADR-020 §2） */
+  | { kind: 'lang'; labelKey: string; noteKey: string }
   /** 时长：界面编辑分钟，存储是秒（ADR-004 §4） */
-  | { kind: 'minutes'; label: string; key: string; note: string | null }
+  | { kind: 'minutes'; labelKey: string; key: string; noteKey: string | null }
   /** 整数个 */
-  | { kind: 'count'; label: string; key: string; note: string | null }
+  | { kind: 'count'; labelKey: string; key: string; noteKey: string | null }
   /** 秒：**不换算成分钟**（遮屏只有几十秒，编辑分钟会变成 0） */
-  | { kind: 'seconds'; label: string; key: string; note: string | null }
+  | { kind: 'seconds'; labelKey: string; key: string; noteKey: string | null }
   /** 布尔开关：写回 `true` / `false` */
-  | { kind: 'toggle'; label: string; key: string; note: string | null }
+  | { kind: 'toggle'; labelKey: string; key: string; noteKey: string | null }
   /**
-   * 一句话里嵌几个可编辑数字：`template` 里的 `{0}` `{1}` 依次对应 `fields`。
+   * 一句话里嵌几个可编辑数字：`templateKey` 指的那句话里的 `{0}` `{1}` 依次对应 `fields`。
    * 护眼提醒就是这种——「每 {0} 个番茄钟结束、进入休息时，遮挡屏幕并提醒看远处 20 秒」，
    * 数字可改、句子不动，文案才不会与实际调度脱钩。占位符可以只有一个。
    */
-  | { kind: 'inline'; label: string; template: string; fields: string[]; note: string | null }
+  | { kind: 'inline'; labelKey: string; templateKey: string; fields: string[]; noteKey: string | null }
 
 /**
  * 模块配置的读写。宿主持有的只是"一份字典 + 两个函数"：
@@ -61,14 +66,14 @@ export interface ModuleSettingsPage {
   items: SettingItem[]
   /** `null` = 这一页没有可改的模块配置（应用设置那页走各自的 `ui_*` / `app_*`） */
   config: ModuleConfig | null
-  note: string | null
+  noteKey: string | null
 }
 
 export interface ModuleEntry {
   id: string
-  name: string
+  nameKey: string
   /** 面板列表里的一行说明。**不写具体分钟数**——那些值用户能改，写死就会自相矛盾 */
-  summary: string
+  summaryKey: string
   /**
    * 在「我的」列表里钉死末位：不可拖、不可被越过（ADR-002 §2.4 约束表）。
    *
@@ -103,57 +108,67 @@ export interface ModuleEntry {
 export const MODULES: ModuleEntry[] = [
   {
     id: 'timer',
-    name: '番茄钟',
-    summary: '专注、短休、长休三段循环；护眼提醒按番茄钟的节奏触发',
+    nameKey: 'module.timer.name',
+    summaryKey: 'module.timer.summary',
     tab: true,
     runPage: { kind: 'timer' },
     settingsPage: {
       items: [
-        { kind: 'minutes', label: '专注', key: 'focusSeconds', note: '1–120 分钟。' },
-        { kind: 'minutes', label: '短休', key: 'shortBreakSeconds', note: '1–120 分钟。' },
+        { kind: 'minutes', labelKey: 'timer.focus.label', key: 'focusSeconds', noteKey: 'timer.focus.note' },
+        {
+          kind: 'minutes',
+          labelKey: 'timer.shortBreak.label',
+          key: 'shortBreakSeconds',
+          noteKey: 'timer.shortBreak.note',
+        },
         {
           kind: 'count',
-          label: '每几个番茄长休',
+          labelKey: 'timer.longBreakEvery.label',
           key: 'longBreakInterval',
-          note: '完整走完这么多个专注才进一次长休（1–12）。跳过的不计。',
+          noteKey: 'timer.longBreakEvery.note',
         },
-        { kind: 'minutes', label: '长休', key: 'longBreakSeconds', note: '1–120 分钟。' },
+        {
+          kind: 'minutes',
+          labelKey: 'timer.longBreak.label',
+          key: 'longBreakSeconds',
+          noteKey: 'timer.longBreak.note',
+        },
         {
           kind: 'toggle',
-          label: '休息后自动开始下一轮',
+          labelKey: 'timer.autoStart.label',
           key: 'autoStartFocus',
-          note: '关掉：休息走完就停住，下一个番茄等你按开始。开着：一环接一环。专注结束进休息不受影响。',
+          noteKey: 'timer.autoStart.note',
         },
         {
           kind: 'inline',
-          label: '护眼提醒',
+          labelKey: 'timer.eye.label',
           // 句子说的是**意义**（抬头看远处），秒数是**可配的倒计时**：20 秒只是 20-20-20
           // 的建议值，写死它等于替用户定了他要休息多久。
-          template: '每 {0} 个番茄结束、进休息时遮屏，抬头看远处 {1} 秒',
+          templateKey: 'timer.eye.template',
           fields: ['eyeReminderEveryRounds', 'eyeMaskSeconds'],
-          note: '「看远处 20 秒」是 20-20-20 的用眼建议；第二个数是遮屏的实际时长，3–120 秒都能改。第一个数填 0 就不遮屏。专注走完、进入休息那一刻触发，跳过与提前结束都不算。',
+          noteKey: 'timer.eye.note',
         },
         {
           kind: 'toggle',
-          label: '遮屏可提前结束',
+          labelKey: 'timer.maskUnlockable.label',
           key: 'eyeMaskUnlockable',
-          note: '关掉之后只能等时间到，遮屏自己消失。',
+          noteKey: 'timer.maskUnlockable.note',
         },
         {
           kind: 'seconds',
-          label: '多久后可提前结束',
+          labelKey: 'timer.maskUnlockAfter.label',
           key: 'eyeMaskUnlockAfterSeconds',
-          note: '遮屏出现后等这么久，「提前结束」才可以点；0 表示一出现就能点。',
+          noteKey: 'timer.maskUnlockAfter.note',
         },
       ],
       config: { load: getTimerConfig, save: updateTimerConfig },
-      note: '改这里只影响下一次开始，不打断正在走的那一段。声音、延后随 M4 接。',
+      noteKey: 'timer.pageNote',
     },
   },
   {
     id: 'todo',
-    name: '待办',
-    summary: '顺序就是优先级；完成的挪进历史，随时能恢复',
+    nameKey: 'module.todo.name',
+    summaryKey: 'module.todo.summary',
     tab: true,
     runPage: { kind: 'todo' },
     // 待办只有"用"没有"配"：没有可调的参数，就不给设置页
@@ -161,16 +176,16 @@ export const MODULES: ModuleEntry[] = [
   },
   {
     id: 'clock',
-    name: '计时',
-    summary: '一件事一个周期；周期留空就是没有终点，不能上柱',
+    nameKey: 'module.clock.name',
+    summaryKey: 'module.clock.summary',
     tab: true,
     runPage: { kind: 'clock' },
     settingsPage: null,
   },
   {
     id: 'calc',
-    name: '计算器',
-    summary: '任意精度的加减乘除与嵌套括号；除不尽的会标明是四舍五入',
+    nameKey: 'module.calc.name',
+    summaryKey: 'module.calc.summary',
     tab: true,
     runPage: { kind: 'calc' },
     // 没有可配的参数：保留位数是固定的（ADR-014 §3），也没有要存的草稿
@@ -178,8 +193,8 @@ export const MODULES: ModuleEntry[] = [
   },
   {
     id: 'tools',
-    name: '工具箱',
-    summary: '取色、截屏、录屏；点卡片就开，工具多了也放得下，不占柱',
+    nameKey: 'module.tools.name',
+    summaryKey: 'module.tools.summary',
     tab: true,
     runPage: { kind: 'tools' },
     // 工具没有可配的参数：色卡是固定的；截屏快捷键是壳级配置，在「应用设置」里改
@@ -187,8 +202,8 @@ export const MODULES: ModuleEntry[] = [
   },
   {
     id: PREFS_MODULE_ID,
-    name: '应用设置',
-    summary: '虚拟像素、两个柱宽、开机启动；最外那条柱就是它',
+    nameKey: 'module.prefs.name',
+    summaryKey: 'module.prefs.summary',
     // 列表里恒沉底：它是壳自己的设置，不该被拖到功能模块中间
     listLast: true,
     tab: false,
@@ -198,50 +213,36 @@ export const MODULES: ModuleEntry[] = [
       items: [
         {
           kind: 'scale',
-          label: '虚拟像素',
+          labelKey: 'prefs.scale.label',
           min: UI_SCALE_MIN,
           max: UI_SCALE_MAX,
           step: UI_SCALE_STEP,
-          note: '整个界面的密度。柱体与面板的间距、字号都按它换算；面板不跟着缩小，只跟着放大。',
+          noteKey: 'prefs.scale.note',
         },
         {
           kind: 'tick-width',
-          label: '起止刻度宽度',
+          labelKey: 'prefs.tick.label',
           min: TICK_WIDTH_MIN,
           max: TICK_WIDTH_MAX,
-          note: '柱条两端「0 与满」那两条刻度的厚度，不改变窗口尺寸。',
+          noteKey: 'prefs.tick.note',
         },
         {
           kind: 'guard-width',
-          label: '兜底柱宽度',
+          labelKey: 'prefs.guard.label',
           min: GUARD_WIDTH_MIN,
           max: GUARD_WIDTH_MAX,
-          note: '它就是这条柱自己。调到内容柱完整可见为止——它吃掉的是屏幕边缘被遮住的像素；每条边各记一个值。设为 0 则这条柱不显示，本页仍从「我的 → 应用设置」进。',
+          noteKey: 'prefs.guard.note',
         },
-        {
-          kind: 'area',
-          label: '柱体贴边到',
-          note: '整块屏：贴到屏幕外缘，即使那儿是任务栏，柱体也压在上面。工作区：让开任务栏，贴到工作区的外缘——拖动时也不会被拖到任务栏上。',
-        },
-        {
-          kind: 'autostart',
-          label: '开机启动',
-          note: '开机自动打开彩虹柱。开发构建下不可用。',
-        },
-        {
-          kind: 'shot-hotkey',
-          label: '截屏快捷键',
-          note: '屏上任何地方按这个组合都拉起框选截屏，不用先开面板。点「更改」后按下新的组合；组合里要有 Ctrl、Alt 或 Win 至少一个修饰键，「不使用」就不占任何组合。',
-        },
-        {
-          kind: 'readonly',
-          label: '始终在最上层',
-          note: '柱体不会被普通窗口盖住；独占全屏程序与 UAC 界面下系统不允许任何窗口覆盖，这是 Windows 的限制。',
-        },
-        { kind: 'version', label: '版本' },
+        { kind: 'area', labelKey: 'prefs.area.label', noteKey: 'prefs.area.note' },
+        { kind: 'autostart', labelKey: 'prefs.autostart.label', noteKey: 'prefs.autostart.note' },
+        { kind: 'shot-hotkey', labelKey: 'prefs.hotkey.label', noteKey: 'prefs.hotkey.note' },
+        { kind: 'readonly', labelKey: 'prefs.topmost.label', noteKey: 'prefs.topmost.note' },
+        // 通用组：换一次就不再动的东西放最后，排在「关于」之前（ADR-002 §2.5）
+        { kind: 'lang', labelKey: 'panel.language.label', noteKey: 'panel.language.note' },
+        { kind: 'version', labelKey: 'prefs.version.label' },
       ],
       config: null,
-      note: '这一页只管壳自己的表现。装了什么模块去「我的」，退出也在那一页底部。',
+      noteKey: 'prefs.pageNote',
     },
   },
 ]

@@ -25,6 +25,7 @@ use tauri::AppHandle;
 
 use crate::services::annotation::{self, Ink, Shape, Tool};
 use crate::services::color_service::{self, Capture};
+use crate::services::i18n;
 use crate::services::pin_service::{BAND_CSS, BandSide};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -278,7 +279,7 @@ fn run_window(task: SpawnTask) {
         draft: None,
     });
 
-    let title = utf16("彩虹柱 · 贴图");
+    let title = utf16(i18n::text("彩虹柱 · 贴图", "Prismbar · Pin"));
     let state_pointer = Box::into_raw(state);
     // SAFETY: 句柄与指针都在本函数/消息泵内成对创建与释放；`state` 的所有权交给
     // `WM_NCCREATE`（挂在 GWLP_USERDATA 上），在 `WM_NCDESTROY` 里收回。
@@ -722,17 +723,12 @@ unsafe extern "system" fn wndproc(
         WM_DONE => {
             if let Some(state) = unsafe { state_of(hwnd) } {
                 let state = unsafe { &mut *state };
-                let text = if wparam != 0 { "已保存" } else { "保存失败" };
                 // 复制的提示不一样：同一条消息靠 lparam 区分动作。
-                let text = match lparam {
-                    0 => {
-                        if wparam != 0 {
-                            "已复制"
-                        } else {
-                            "复制失败"
-                        }
-                    }
-                    _ => text,
+                let text = match (lparam, wparam != 0) {
+                    (0, true) => i18n::text("已复制", "Copied"),
+                    (0, false) => i18n::text("复制失败", "Copy failed"),
+                    (_, true) => i18n::text("已保存", "Saved"),
+                    (_, false) => i18n::text("保存失败", "Save failed"),
                 };
                 state.hint = Some((text.to_string(), Instant::now()));
                 unsafe {
@@ -864,8 +860,8 @@ fn activate(state: &mut PinState, hwnd: HWND, btn: Btn) {
 /// 弹系统「另存为」对话框（通用对话框，comdlg32）。返回用户选的路径；取消返回 `None`。
 ///
 /// 起点是 `图片\Prismbar`（目录不存在就尽力建一个，建不成对话框退回图片目录，无碍）、
-/// 默认名 `截屏-<本地时间>.png`；`OFN_OVERWRITEPROMPT` 让覆盖已存在文件时系统先问一声，
-/// 默认扩展名兜住只敲了文件名的情况。窄图没有批注簇也有「保存」，行为相同。
+/// 默认名 `截屏-<本地时间>.png`（英文界面 `screenshot-…`，ADR-020）；`OFN_OVERWRITEPROMPT`
+/// 让覆盖已存在文件时系统先问一声，默认扩展名兜住只敲了文件名的情况。窄图没有批注簇也有「保存」，行为相同。
 fn pick_save_path(hwnd: HWND, app: &AppHandle) -> Option<String> {
     const FILE_BUF: usize = 1024; // 宽字符数，够放长路径
     const DEF_EXT: &[u16] = &[b'p' as u16, b'n' as u16, b'g' as u16, 0];
@@ -880,7 +876,13 @@ fn pick_save_path(hwnd: HWND, app: &AppHandle) -> Option<String> {
     };
     let mut file: Vec<u16> = color_service::suggested_file_name().encode_utf16().collect();
     file.resize(FILE_BUF, 0);
-    let filter: Vec<u16> = "PNG 图片\0*.png\0所有文件\0*.*\0\0".encode_utf16().collect();
+    // 筛选名由系统画，所以要按当前语言给；两段的双 NUL 结构原样保留。
+    let filter: Vec<u16> = i18n::text(
+        "PNG 图片\0*.png\0所有文件\0*.*\0\0",
+        "PNG image\0*.png\0All files\0*.*\0\0",
+    )
+    .encode_utf16()
+    .collect();
 
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;

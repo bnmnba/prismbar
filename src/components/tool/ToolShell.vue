@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { closeTool } from '../../services/toolService'
+import { t } from '../../i18n'
 
 /**
  * 工具窗口的外框：标题栏 + ×。
@@ -39,8 +40,8 @@ async function close() {
       <button
         class="close"
         type="button"
-        title="收起窗口"
-        aria-label="收起窗口"
+        :title="t('tool.close')"
+        :aria-label="t('tool.close')"
         @pointerdown.stop
         @click="close"
       >

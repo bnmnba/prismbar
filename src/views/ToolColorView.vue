@@ -3,12 +3,13 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import ToolShell from '../components/tool/ToolShell.vue'
-import { FAMOUS_COLORS } from '../data/famousColors'
-import type { FamousColor } from '../data/famousColors'
+import { FAMOUS_COLORS, colorName, colorNote, groupTitle } from '../data/famousColors'
+import type { ColorGroup, FamousColor } from '../data/famousColors'
 import { COLOR_PICKED, PICK_CANCELLED, copyHex } from '../services/toolService'
 import type { PickedColor } from '../services/toolService'
 import { beginOverlay } from '../services/overlayService'
 import { applyScale, getMetrics, panelScale } from '../services/uiService'
+import { t } from '../i18n'
 import '../styles/panel-page.css'
 
 /**
@@ -21,15 +22,20 @@ import '../styles/panel-page.css'
  */
 interface CurrentColor {
   hex: string
-  name: string
-  /** 出处；吸管取到的颜色没有出处 */
-  note: string | null
+  /** 点色块选中的那条世界名色；吸管取到的颜色没有它，也就没有出处 */
+  color: FamousColor | null
   /** 出自哪一组；吸管取到的没有组 */
-  source: string | null
+  group: ColorGroup | null
 }
 
 const current = ref<CurrentColor | null>(null)
-const feed = ref('点色块选中并复制 HEX；吸管可以取屏幕上任意一处。')
+/**
+ * 那一行反馈。`null` = 还没做过任何事，显示引导语。
+ *
+ * 引导语**不预先算成字符串**：那样切语言之后它还停在旧的那句。做过的事（复制了什么、
+ * 为什么没取成）是当时的事实，按当时语言记下来，不重译。
+ */
+const feed = ref<string | null>(null)
 const failed = ref(false)
 const picking = ref(false)
 const unlisteners: UnlistenFn[] = []
@@ -57,36 +63,36 @@ async function copy(value: string, done: string) {
     say(done)
   } catch (error) {
     console.error('[prismbar] 复制颜色失败', error)
-    say(`复制失败：${String(error)}`, true)
+    say(t('color.copyFailed', { reason: String(error) }), true)
   }
 }
 
 /** 点色块 = 选中 + 复制。少一步，也让"能不能直接拿去用"有明确答案。 */
-async function choose(color: FamousColor, source: string) {
+async function choose(color: FamousColor, group: ColorGroup) {
   const hex = color.hex.toUpperCase()
-  current.value = { hex, name: color.name, note: color.note, source }
-  await copy(hex, `已复制 ${hex} · ${color.name}`)
+  current.value = { hex, color, group }
+  await copy(hex, t('color.copiedNamed', { hex, name: colorName(color) }))
 }
 
 async function pipette() {
   if (picking.value) return
 
   picking.value = true
-  say('移到目标位置后左键取色，右键或 Esc 取消。')
+  say(t('color.pickingHint'))
 
   try {
     await beginOverlay('pick')
   } catch (error) {
     picking.value = false
     console.error('[prismbar] 开始取色失败', error)
-    say(`取色没能开始：${String(error)}`, true)
+    say(t('color.pickFailed', { reason: String(error) }), true)
   }
 }
 
 async function copyCurrent() {
   const color = current.value
   if (color === null) return
-  await copy(color.hex, `已复制 ${color.hex}`)
+  await copy(color.hex, t('color.copied', { hex: color.hex }))
 }
 
 onMounted(async () => {
@@ -101,14 +107,14 @@ onMounted(async () => {
     await listen<PickedColor>(COLOR_PICKED, (event) => {
       picking.value = false
       const hex = event.payload.hex.toUpperCase()
-      current.value = { hex, name: '屏幕取色', note: null, source: null }
-      void copy(hex, `已取到 ${hex}，已复制`)
+      current.value = { hex, color: null, group: null }
+      void copy(hex, t('color.picked', { hex }))
     }),
     await listen<string | null>(PICK_CANCELLED, (event) => {
       picking.value = false
       const reason = event.payload
       // 载荷 `null` = 用户自己取消；有文字 = 没取成，把原因照实写出来
-      if (reason === null) say('已取消取色，什么也没改。')
+      if (reason === null) say(t('color.cancelled'))
       else say(reason, true)
     }),
   )
@@ -120,7 +126,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <ToolShell title="取色">
+  <ToolShell :title="t('color.title')">
     <div class="now">
       <div
         class="chip"
@@ -131,26 +137,29 @@ onUnmounted(() => {
         <span class="hex">{{ current?.hex ?? '—' }}</span>
         <span class="dim">{{ rgbText }}</span>
         <span v-if="current" class="dim">
-          {{ current.name }}{{ current.source === null ? '' : ` · ${current.source}` }}
+          {{
+            (current.color === null ? t('color.pickedFromScreen') : colorName(current.color)) +
+            (current.group === null ? '' : ` · ${groupTitle(current.group)}`)
+          }}
         </span>
       </div>
     </div>
 
-    <p v-if="current?.note" class="pg-note">{{ current.note }}</p>
+    <p v-if="current?.color" class="pg-note">{{ colorNote(current.color) }}</p>
 
     <div class="actions">
       <button class="pg-btn" type="button" :disabled="picking" @click="pipette">
-        {{ picking ? '取色中…' : '吸管取色' }}
+        {{ picking ? t('color.picking') : t('color.pipette') }}
       </button>
       <button class="pg-btn is-ghost" type="button" :disabled="current === null" @click="copyCurrent">
-        复制 HEX
+        {{ t('color.copyHex') }}
       </button>
     </div>
 
-    <p class="pg-note" :class="{ 'is-error': failed }">{{ feed }}</p>
+    <p class="pg-note" :class="{ 'is-error': failed }">{{ feed ?? t('color.feedInitial') }}</p>
 
     <section v-for="group in FAMOUS_COLORS" :key="group.title" class="group">
-      <h3 class="group-title">{{ group.title }}</h3>
+      <h3 class="group-title">{{ groupTitle(group) }}</h3>
       <div class="swatches">
         <button
           v-for="color in group.colors"
@@ -159,17 +168,15 @@ onUnmounted(() => {
           type="button"
           :class="{ 'is-on': current?.hex === color.hex.toUpperCase() }"
           :title="`${color.hex} · ${color.en}`"
-          @click="choose(color, group.title)"
+          @click="choose(color, group)"
         >
           <span class="swatch-color" :style="{ background: color.hex }" />
-          <span class="swatch-name">{{ color.name }}</span>
+          <span class="swatch-name">{{ colorName(color) }}</span>
         </button>
       </div>
     </section>
 
-    <p class="pg-note">
-      色值都是 sRGB：屏幕上取到的也是系统合成后的 sRGB 值，HDR 与广色域屏会有偏差。
-    </p>
+    <p class="pg-note">{{ t('color.footer') }}</p>
   </ToolShell>
 </template>
 

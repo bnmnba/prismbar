@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import { t } from '../../i18n'
 import {
   MASK_HIDDEN,
   MASK_SHOWN,
@@ -67,9 +68,9 @@ const canDismiss = computed(
 
 const dismissLabel = computed(() => {
   if (view.value === null) return ''
-  if (!view.value.unlockable) return '这次不允许提前结束'
-  if (unlockIn.value > 0) return `${unlockIn.value} 秒后可提前结束`
-  return '提前结束'
+  if (!view.value.unlockable) return t('mask.dismissLocked')
+  if (unlockIn.value > 0) return t('mask.dismissWait', { n: unlockIn.value })
+  return t('mask.dismissNow')
 })
 
 async function dismiss() {
@@ -131,10 +132,8 @@ onUnmounted(() => {
 
     <main v-if="view !== null" class="stage">
       <p class="count">{{ remaining }}</p>
-      <p class="lead">抬起头，目光注视 6 米以外的远处，保持至少20秒（是健康用眼 20-20-20 的建议值）。</p>
-      <p class="note">
-        自行消失的全屏遮屏是护眼的提醒。遮罩消失，休息继续，请休息至下一个番茄钟开始。遮屏多久是「护眼提醒」里设的秒数。
-      </p>
+      <p class="lead">{{ t('mask.lead') }}</p>
+      <p class="note">{{ t('mask.note') }}</p>
 
       <button
         class="dismiss"

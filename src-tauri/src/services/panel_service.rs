@@ -3,7 +3,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder}
 use crate::models::anchor::{physical_factor, Edge, Rect};
 use crate::services::settings_service::SettingsStore;
 use crate::services::window_pool::{self, Kind};
-use crate::services::{bar_service, bar_window, window_service};
+use crate::services::{bar_service, bar_window, i18n, window_service};
 use std::sync::Mutex;
 
 /// 面板的逻辑尺寸（vpx）。
@@ -11,7 +11,13 @@ use std::sync::Mutex;
 /// 300×420 是照着"切换条 + 四行数据"量的，可待办与计时的文案一进来就挤了：
 /// 一句设置说明要折三行、题注和控件抢同一行。改到 360×480 后同样的句子回到一到两行，
 /// 还装得下四条待办或两张计时卡；再高就只剩空白——长表单仍旧靠 `.body` 滚动。
-pub const PANEL_W_VPX: f64 = 360.0;
+///
+/// **宽度按"最长的那种语言"定，不做成随语言变**（ADR-020 §5、ADR-011 §2.7）：
+/// 英文的切换条六项要 370 vpx（`To-dos / Timers / Pomodoro / Calculator / Toolbox / More`），
+/// 360 放不下就横滚，说明句也多折一行；420 时切换条余 48 vpx，工具箱卡片回到三列等高。
+/// 两套宽度要在换语言那一刻改窗宽、再重摆位置，只为省下中文那几十像素的行尾留白——
+/// 不值当。中文在 420 里读到的只是更松的行宽。
+pub const PANEL_W_VPX: f64 = 420.0;
 pub const PANEL_H_VPX: f64 = 480.0;
 /// 面板与柱体之间的间距（vpx）：贴死会看成同一块。
 const PANEL_GAP_VPX: f64 = 8.0;
@@ -91,7 +97,7 @@ pub fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
 /// 建面板窗口（先不显示）。尺寸与窗口参数留在这里，池只负责"什么时候建、建几个"。
 pub(crate) fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     let window = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("index.html".into()))
-        .title("彩虹柱")
+        .title(i18n::text("彩虹柱", "Prismbar"))
         .inner_size(PANEL_W_VPX, PANEL_H_VPX)
         .decorations(false)
         .transparent(true)
